@@ -55,6 +55,7 @@ public:
 
     //== Cattura (chiamate dal message thread) ==================================
     void armCapture()               { captureState.store (stateArmed); }
+    void cancelCapture()            { captureState.store (stateIdle); clearRequested.store (true); }  // secondo clic su CATTURA
     // RESET: cancella l'audio catturato (per catturare una nuova sezione), i controlli restano come sono
     void clearCapture();
     int  getCaptureState() const    { return captureState.load(); }
@@ -76,6 +77,7 @@ public:
     // il plugin. Se l'uscita non si puo aprire si usa il vecchio metodo (audio della DAW).
     void setPreviewLoop (bool shouldLoop);          // solo dal message thread
     bool getPreviewLoop() const                     { return previewLoop.load(); }
+    void setEditorOpen (bool open);                 // solo dal message thread
     bool isUsingPreviewDevice() const               { return usingPreviewDevice.load(); }
     std::atomic<float> previewProgress { 0.0f };
 
@@ -116,9 +118,16 @@ private:
     std::unique_ptr<juce::AudioIODeviceCallback> previewCallback;
     std::atomic<bool>   usingPreviewDevice { false }, devicePlaying { false };
     std::atomic<double> previewSr { 44100.0 };
-    std::atomic<int>    previewGap { 0 };
     double devicePos = 0.0;      // solo thread del dispositivo
-    int    deviceLastLen = 0;    // solo thread del dispositivo
+    int    deviceLastLen = 0, deviceLastGen = 0;                        // solo thread del dispositivo
+    float  deviceLast[2] = { 0, 0 }, deviceOffset[2] = { 0, 0 };        // solo thread del dispositivo
+    bool   deviceJump = false;                                          // solo thread del dispositivo
+    int    previewGeneration = 0;                                       // protetto da previewLock
+    std::atomic<bool> editorOpen { true };
+
+    // tempo della sessione, letto a ogni blocco
+    std::atomic<double> hostBpm { 0.0 }, hostBarBeats { 4.0 };
+    std::atomic<double> renderedBpm { 0.0 }, renderedBarBeats { 4.0 };
 
     std::atomic<bool> clearRequested { false };
     std::atomic<int>  captureEpoch { 0 };          // cambia a ogni RESET: i render vecchi non vengono pubblicati
@@ -131,6 +140,8 @@ private:
     std::atomic<float>* pPingPong = nullptr;
 
     double sr = 0.0;
+    // serve solo l'inizio della frase: dopo 3 secondi la cattura e gia pronta
+    static constexpr double captureSeconds = 3.0;
 
     // Cattura: doppio buffer (l'audio thread scrive in uno, il render legge l'altro)
     std::array<juce::AudioBuffer<float>, 2> captures;

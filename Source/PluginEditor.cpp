@@ -1,839 +1,899 @@
 #include "PluginEditor.h"
 #include "BinaryData.h"
 
-//==============================================================================
-// Palette "cucina": carta, inchiostro e ingredienti
-namespace Ink
-{
-    juce::Colour ink      { 0xff2a2320 };   // inchiostro (contorni e testi)
-    juce::Colour paper    { 0xfff4ead5 };   // fondo
-    juce::Colour cream    { 0xfffbf5e6 };   // targhette e pulsanti
-    juce::Colour btnText  { 0xff2a2320 };   // testo dei pulsanti spenti
-    juce::Colour mint     { 0xffcfe3d2 };
-    juce::Colour navy     { 0xff2f3a64 };
-    juce::Colour butter   { 0xfff2db8e };
-    juce::Colour tomato   { 0xffd9452b };
-    juce::Colour basil    { 0xff4f8a3c };
-    juce::Colour wood     { 0xffe0b47c };
-    juce::Colour woodDark { 0xffbf8f55 };
-    juce::Colour crust    { 0xffe3a457 };
-    juce::Colour cheese   { 0xfff0e2b6 };
-    juce::Colour onText   { 0xfffbf5e6 };   // testo dei pulsanti accesi
-    juce::Colour wave     { 0xff2a2320 };   // forma d'onda
-}
-
-// Varianti grafiche (per scegliere lo stile): 0 quaderno, 1 lavagna, 2 tovaglia
-int riserThemeId = 2;   // scelta: tovaglia a quadri
-
 // L'interfaccia si disegna in coordinate "logiche" 460 x 652 e viene ingrandita del 25%
 static constexpr float uiScale  = 1.25f;
 static constexpr int   logicalW = 460, logicalH = 652;
 
-static void applyTheme (int id)
+//==============================================================================
+namespace Ink
 {
-    using juce::Colour;
-    if (id == 1)        // LAVAGNA: gesso su ardesia, cornice di legno
-    {
-        Ink::ink = Colour (0xffeeeae0); Ink::paper = Colour (0xff2e3a33); Ink::cream = Colour (0xff36443c);
-        Ink::btnText = Colour (0xffeeeae0); Ink::onText = Colour (0xfffbf5e6); Ink::wave = Ink::ink;
-    }
-    else if (id == 2)   // TOVAGLIA: quadretti rossi e menu di carta
-    {
-        Ink::ink = Colour (0xff2a2320); Ink::paper = Colour (0xfffaf3e2); Ink::cream = Colour (0xfffffaee);
-        Ink::btnText = Colour (0xff2a2320); Ink::onText = Colour (0xfffbf5e6); Ink::wave = Colour (0xfffbf5e6);
-    }
-    else                // QUADERNO DI RICETTE
-    {
-        Ink::ink = Colour (0xff2a2320); Ink::paper = Colour (0xfff4ead5); Ink::cream = Colour (0xfffbf5e6);
-        Ink::btnText = Colour (0xff2a2320); Ink::onText = Colour (0xfffbf5e6); Ink::wave = Ink::ink;
-    }
+    const juce::Colour ink      { 0xff2b1a17 };   // contorni e testi
+    const juce::Colour cream    { 0xfffff4dc };
+    const juce::Colour paper    { 0xfff8e6c4 };
+    const juce::Colour teal     { 0xff1d6a6c };   // piastrelle del muro
+    const juce::Colour tomato   { 0xffe2402a };
+    const juce::Colour basil    { 0xff4d8b3a };
+    const juce::Colour mustard  { 0xfff4b22f };
+    const juce::Colour orange   { 0xfff27a1f };
+    const juce::Colour brick    { 0xffc65a3a };
+    const juce::Colour stone    { 0xffcdbba0 };
+    const juce::Colour dark     { 0xff2a1210 };   // dentro il forno
+    const juce::Colour wood     { 0xffdba468 };
+    const juce::Colour woodDark { 0xffa8703a };
+    const juce::Colour crust    { 0xffe7a552 };
+    const juce::Colour cheese   { 0xffffeebb };
 }
 
 namespace
 {
+    using namespace juce;
+    constexpr float pi = MathConstants<float>::pi, twoPi = MathConstants<float>::twoPi;
+
     //==========================================================================
-    // Font disegnati a mano (SIL OFL): Patrick Hand per le scritte, Gochi Hand per il titolo
-    struct HandFonts
+    // Font (licenza SIL OFL): Caprasimo per insegne e pulsanti, Patrick Hand per le note
+    struct Fonts
     {
-        juce::Typeface::Ptr hand, title;
-        HandFonts()
-        {
-            hand  = juce::Typeface::createSystemTypefaceFor (BinaryData::PatrickHandRegular_ttf, (size_t) BinaryData::PatrickHandRegular_ttfSize);
-            title = juce::Typeface::createSystemTypefaceFor (BinaryData::GochiHandRegular_ttf,   (size_t) BinaryData::GochiHandRegular_ttfSize);
-        }
-        static HandFonts& get() { static HandFonts f; return f; }
+        Typeface::Ptr hand  = Typeface::createSystemTypefaceFor (BinaryData::PatrickHandRegular_ttf, (size_t) BinaryData::PatrickHandRegular_ttfSize);
+        Typeface::Ptr title = Typeface::createSystemTypefaceFor (BinaryData::CaprasimoRegular_ttf,   (size_t) BinaryData::CaprasimoRegular_ttfSize);
+        static Fonts& get() { static Fonts f; return f; }
     };
+    Font hand (float h, float kern = 0.05f) { return Font (FontOptions (Fonts::get().hand).withHeight (h)).withExtraKerningFactor (kern); }
+    Font sign (float h, float kern = 0.0f)  { return Font (FontOptions (Fonts::get().title).withHeight (h)).withExtraKerningFactor (kern); }
+    float widthOf (const Font& f, const String& t) { return GlyphArrangement::getStringWidth (f, t); }
 
-    juce::Font handFont (float h, float kerning = 0.04f)
+    void text (Graphics& g, const String& t, Rectangle<float> r, Justification j, Colour c = Ink::ink)
     {
-        return juce::Font (juce::FontOptions (HandFonts::get().hand).withHeight (h)).withExtraKerningFactor (kerning);
-    }
-    juce::Font titleFont (float h)
-    {
-        return juce::Font (juce::FontOptions (HandFonts::get().title).withHeight (h));
+        g.setColour (c);
+        g.drawText (t, r, j, false);
     }
 
     //==========================================================================
-    // Tratto "a mano": il contorno viene ricampionato e spostato con un rumore morbido
-    juce::Path wobble (const juce::Path& src, float amount, int seed, bool closed = true, float step = 5.0f)
+    // Tratto a mano: il contorno viene ricampionato e spostato con un'onda morbida
+    Path wobble (const Path& src, float amount, int seed, bool closed = true, float step = 5.0f)
     {
-        juce::Path out;
         const float len = src.getLength();
         if (len <= 0.0f) return src;
-        const int n = juce::jmax (6, (int) (len / step));
-        const float s = (float) seed;
+        Path out;
+        const int n = jmax (6, (int) (len / step));
         for (int i = 0; i <= n; ++i)
         {
             if (closed && i == n) break;
-            const float d  = len * (float) i / (float) n;
-            const auto  p  = src.getPointAlongPath (d);
-            const auto  p2 = src.getPointAlongPath (juce::jmin (len, d + 1.0f));
-            auto t = p2 - p;
+            const float d = len * (float) i / (float) n;
+            const auto  p = src.getPointAlongPath (d), t = src.getPointAlongPath (jmin (len, d + 1.0f)) - p;
             const float tl = std::sqrt (t.x * t.x + t.y * t.y);
-            const juce::Point<float> nrm = tl > 0.0f ? juce::Point<float> (-t.y / tl, t.x / tl) : juce::Point<float>();
-            const float fi = (float) i;
-            const float off = amount * (0.6f * std::sin (fi * 0.83f + s * 1.3f) + 0.4f * std::sin (fi * 0.29f + s * 2.7f));
-            const auto q = p + nrm * off;
+            const float a = (float) i, s = (float) seed;
+            const float off = amount * (0.6f * std::sin (a * 0.83f + s * 1.3f) + 0.4f * std::sin (a * 0.29f + s * 2.7f));
+            const auto  q = tl > 0.0f ? p + Point<float> (-t.y / tl, t.x / tl) * off : p;
             if (i == 0) out.startNewSubPath (q); else out.lineTo (q);
         }
         if (closed) out.closeSubPath();
         return out;
     }
 
-    void sketch (juce::Graphics& g, const juce::Path& p, int seed, float width = 2.2f,
-                 juce::Colour c = Ink::ink, bool closed = true)
+    PathStrokeType pen (float w) { return PathStrokeType (w, PathStrokeType::curved, PathStrokeType::rounded); }
+
+    void outline (Graphics& g, const Path& p, int seed, float w = 2.2f, Colour c = Ink::ink, bool closed = true)
     {
         g.setColour (c);
-        g.strokePath (wobble (p, 0.9f, seed, closed), juce::PathStrokeType (width, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour (c.withMultipliedAlpha (0.35f));
-        g.strokePath (wobble (p, 1.3f, seed + 17, closed), juce::PathStrokeType (width * 0.45f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath (wobble (p, 0.7f, seed, closed), pen (w));
     }
 
-    // riquadro disegnato: ombra piatta, riempimento, contorno a mano
-    void sketchBox (juce::Graphics& g, juce::Rectangle<float> r, float radius, juce::Colour fill, int seed,
-                    float width = 2.2f, float shadow = 3.0f)
+    // forma stampata "fuori registro": ombra piatta, colore leggermente spostato, contorno a inchiostro
+    void shape (Graphics& g, const Path& p, Colour fill, int seed, float w = 2.2f, float shadow = 0.0f)
     {
-        juce::Path p;
-        p.addRoundedRectangle (r, radius);
-        const auto w = wobble (p, 0.8f, seed);
+        const auto q = wobble (p, 0.7f, seed);
         if (shadow > 0.0f)
         {
-            g.setColour (Ink::ink.withAlpha (0.22f));
-            g.fillPath (w, juce::AffineTransform::translation (shadow * 0.7f, shadow));
+            g.setColour (Ink::ink);
+            g.fillPath (q, AffineTransform::translation (shadow * 0.6f, shadow));
         }
         g.setColour (fill);
-        g.fillPath (w);
-        sketch (g, p, seed, width);
+        g.fillPath (q);
+        if (w > 0.0f)
+        {
+            // un filo di luce in alto a sinistra
+            Graphics::ScopedSaveState ss (g);
+            g.reduceClipRegion (q);
+            g.setColour (Colours::white.withAlpha (0.28f));
+            g.strokePath (q, pen (w * 1.1f), AffineTransform::translation (w * 0.9f, w * 0.9f));
+        }
+        if (w > 0.0f) { g.setColour (Ink::ink); g.strokePath (q, pen (w)); }
     }
+    Path roundRect (Rectangle<float> r, float c) { Path p; p.addRoundedRectangle (r, c); return p; }
+    Path ellipse (Point<float> c, float rx, float ry) { Path p; p.addEllipse (c.x - rx, c.y - ry, rx * 2, ry * 2); return p; }
 
-    void handText (juce::Graphics& g, const juce::String& t, juce::Rectangle<float> r,
-                   juce::Justification j, juce::Colour c = Ink::ink)
+    //==========================================================================
+    void chefHat (Graphics& g, Rectangle<float> r, int seed, Colour fill = Ink::cream)
     {
-        g.setColour (c);
-        g.drawText (t, r, j, false);
-    }
-
-    // viti del pannello: cerchietto con il taglio
-    [[maybe_unused]] void screw (juce::Graphics& g, juce::Point<float> c, int seed)
-    {
-        const float r = 4.2f;
-        g.setColour (Ink::cream);
-        g.fillEllipse (c.x - r, c.y - r, r * 2, r * 2);
-        juce::Path p; p.addEllipse (c.x - r, c.y - r, r * 2, r * 2);
-        sketch (g, p, seed, 1.4f);
-        const float a = 0.6f + (float) (seed % 5) * 0.4f;
-        juce::Path l;
-        l.startNewSubPath (c.x - std::cos (a) * r * 0.6f, c.y - std::sin (a) * r * 0.6f);
-        l.lineTo (c.x + std::cos (a) * r * 0.6f, c.y + std::sin (a) * r * 0.6f);
-        g.setColour (Ink::ink);
-        g.strokePath (l, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    }
-
-    // cappello da chef
-    void chefHat (juce::Graphics& g, juce::Rectangle<float> r, int seed)
-    {
-        const float w = r.getWidth(), h = r.getHeight();
-        const auto P = [&] (float fx, float fy) { return juce::Point<float> (r.getX() + fx * w, r.getY() + fy * h); };
-        juce::Path hat;
-        hat.startNewSubPath (P (0.22f, 0.70f));
-        hat.lineTo (P (0.22f, 0.54f));
-        hat.cubicTo (P (-0.02f, 0.52f), P (0.00f, 0.16f), P (0.27f, 0.24f));
-        hat.cubicTo (P (0.30f, -0.02f), P (0.70f, -0.02f), P (0.73f, 0.24f));
-        hat.cubicTo (P (1.00f, 0.16f), P (1.02f, 0.52f), P (0.78f, 0.54f));
-        hat.lineTo (P (0.78f, 0.70f));
+        const auto P = [&] (float x, float y) { return Point<float> (r.getX() + x * r.getWidth(), r.getY() + y * r.getHeight()); };
+        Path hat;
+        hat.startNewSubPath (P (0.22f, 0.72f));
+        hat.lineTo (P (0.20f, 0.54f));
+        hat.cubicTo (P (-0.06f, 0.50f), P (0.00f, 0.14f), P (0.27f, 0.22f));
+        hat.cubicTo (P (0.30f, -0.05f), P (0.70f, -0.05f), P (0.73f, 0.22f));
+        hat.cubicTo (P (1.00f, 0.14f), P (1.06f, 0.50f), P (0.80f, 0.54f));
+        hat.lineTo (P (0.78f, 0.72f));
         hat.closeSubPath();
-        juce::Path band;
-        band.addRoundedRectangle (juce::Rectangle<float> (P (0.20f, 0.68f), P (0.80f, 0.94f)), h * 0.05f);
-        g.setColour (Ink::cream);
-        g.fillPath (hat); g.fillPath (band);
-        sketch (g, hat, seed, juce::jmax (1.2f, w * 0.06f));
-        sketch (g, band, seed + 3, juce::jmax (1.2f, w * 0.06f));
-        juce::Path fold;
-        fold.startNewSubPath (P (0.42f, 0.40f)); fold.quadraticTo (P (0.45f, 0.55f), P (0.42f, 0.66f));
-        fold.startNewSubPath (P (0.60f, 0.38f)); fold.quadraticTo (P (0.57f, 0.52f), P (0.60f, 0.66f));
-        g.setColour (Ink::ink.withAlpha (0.5f));
-        g.strokePath (fold, juce::PathStrokeType (juce::jmax (0.8f, w * 0.03f), juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        const float w = jmax (1.3f, r.getWidth() * 0.055f);
+        shape (g, hat, fill, seed, w);
+        shape (g, roundRect ({ P (0.19f, 0.70f), P (0.81f, 0.95f) }, r.getHeight() * 0.05f), fill, seed + 3, w);
+        Path fold;
+        fold.startNewSubPath (P (0.42f, 0.42f)); fold.lineTo (P (0.43f, 0.62f));
+        fold.startNewSubPath (P (0.60f, 0.40f)); fold.lineTo (P (0.58f, 0.62f));
+        g.setColour (Ink::ink);
+        g.strokePath (fold, pen (w * 0.7f));
+    }
+
+    void chilli (Graphics& g, Point<float> c, float angle, float len, bool lit)
+    {
+        // corpo ricurvo con picciolo, puntato verso l'esterno
+        Path b;
+        b.startNewSubPath (-len * 0.17f, len * 0.36f);
+        b.cubicTo (-len * 0.30f, 0.0f, -len * 0.10f, -len * 0.30f, len * 0.16f, -len * 0.52f);
+        b.cubicTo (len * 0.10f, -len * 0.20f, len * 0.22f, len * 0.05f, len * 0.19f, len * 0.36f);
+        b.closeSubPath();
+        Path stem;
+        stem.startNewSubPath (0.0f, len * 0.36f); stem.quadraticTo (0.0f, len * 0.52f, -len * 0.10f, len * 0.58f);
+        const auto t = AffineTransform::rotation (angle).translated (c);
+        if (lit)
+        {
+            g.setColour (Ink::tomato);  g.fillPath (b, t);
+            Path hi; hi.startNewSubPath (-len * 0.08f, len * 0.22f); hi.quadraticTo (-len * 0.10f, -len * 0.02f, 0.0f, -len * 0.2f);
+            g.setColour (Colours::white.withAlpha (0.7f)); g.strokePath (hi, pen (1.3f), t);
+            g.setColour (Ink::ink);     g.strokePath (b, pen (1.6f), t);
+            g.setColour (Ink::ink);     g.strokePath (stem, pen (3.6f), t);
+            g.setColour (Ink::basil);   g.strokePath (stem, pen (1.8f), t);
+        }
+        else
+        {
+            g.setColour (Ink::ink.withAlpha (0.16f)); g.fillPath (b, t);
+            g.setColour (Ink::ink.withAlpha (0.5f));  g.strokePath (b, pen (1.2f), t); g.strokePath (stem, pen (1.4f), t);
+        }
     }
 
     //==========================================================================
-    // Icone disegnate
-    void drawIcon (juce::Graphics& g, const juce::String& icon, juce::Rectangle<float> r, juce::Colour c)
+    void icon (Graphics& g, const String& name, Rectangle<float> r, Colour c)
     {
-        const auto stroke = juce::PathStrokeType (1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
-        juce::Path p;
+        const auto ctr = r.getCentre();
+        Path p;
         g.setColour (c);
-        if (icon == "rec")
+        if (name == "rec")
         {
-            const auto e = r.reduced (r.getWidth() * 0.14f);
             g.setColour (Ink::tomato);
-            g.fillEllipse (e);
+            g.fillEllipse (r.reduced (1.0f));
             g.setColour (Ink::ink);
-            g.drawEllipse (e, 1.5f);
+            g.drawEllipse (r.reduced (1.0f), 1.6f);
         }
-        else if (icon == "loop")
+        else if (name == "ear")                         // in ascolto: tre onde
         {
-            const auto ctr = r.getCentre();
-            const float rad = r.getWidth() * 0.4f;
-            p.addCentredArc (ctr.x, ctr.y, rad, rad, 0.0f, 0.6f, juce::MathConstants<float>::twoPi - 0.2f, true);
-            g.strokePath (wobble (p, 0.4f, 3, false, 3.0f), stroke);
-            const auto tip = ctr.getPointOnCircumference (rad, 0.6f);
-            juce::Path head;
-            head.addTriangle (tip.x - 3.0f, tip.y - 3.5f, tip.x + 3.5f, tip.y - 0.5f, tip.x - 1.5f, tip.y + 3.0f);
-            g.fillPath (head);
-        }
-        else if (icon == "reset")
-        {
-            const auto ctr = r.getCentre();
-            const float rad = r.getWidth() * 0.4f;
-            p.addCentredArc (ctr.x, ctr.y, rad, rad, 0.0f, -0.4f, -0.4f - 4.9f, true);
-            g.strokePath (wobble (p, 0.4f, 9, false, 3.0f), stroke);
-            const auto tip = ctr.getPointOnCircumference (rad, -0.4f);
-            juce::Path head;
-            head.addTriangle (tip.x - 0.5f, tip.y - 3.5f, tip.x + 4.0f, tip.y + 0.5f, tip.x - 3.0f, tip.y + 2.5f);
-            g.fillPath (head);
-        }
-        else if (icon == "save")
-        {
-            p.startNewSubPath (r.getCentreX(), r.getY());
-            p.lineTo (r.getCentreX(), r.getBottom() - 3.5f);
-            p.startNewSubPath (r.getCentreX() - 4.0f, r.getBottom() - 7.5f);
-            p.lineTo (r.getCentreX(), r.getBottom() - 3.5f);
-            p.lineTo (r.getCentreX() + 4.0f, r.getBottom() - 7.5f);
-            p.startNewSubPath (r.getX(), r.getBottom());
-            p.lineTo (r.getRight(), r.getBottom());
-            g.strokePath (p, stroke);
-        }
-        else if (icon == "chevronLeft" || icon == "chevronRight")
-        {
-            const bool left = icon == "chevronLeft";
-            p.startNewSubPath (left ? r.getRight() - 3.0f : r.getX() + 3.0f, r.getY() + 1.0f);
-            p.lineTo (left ? r.getX() + 3.0f : r.getRight() - 3.0f, r.getCentreY());
-            p.lineTo (left ? r.getRight() - 3.0f : r.getX() + 3.0f, r.getBottom() - 1.0f);
-            g.strokePath (p, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        }
-        else if (icon == "chevron" || icon == "chevronDown")
-        {
-            const bool down = icon == "chevronDown";
-            p.startNewSubPath (r.getX() + 2.0f, down ? r.getY() + 4.0f : r.getBottom() - 4.0f);
-            p.lineTo (r.getCentreX(), down ? r.getBottom() - 4.0f : r.getY() + 4.0f);
-            p.lineTo (r.getRight() - 2.0f, down ? r.getY() + 4.0f : r.getBottom() - 4.0f);
-            g.strokePath (p, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        }
-        else if (icon == "colander")          // FILTRO: scolapasta
-        {
-            juce::Path bowl;
-            bowl.startNewSubPath (r.getX() + 1.0f, r.getY() + r.getHeight() * 0.35f);
-            bowl.lineTo (r.getRight() - 1.0f, r.getY() + r.getHeight() * 0.35f);
-            bowl.quadraticTo (r.getRight() - 2.0f, r.getBottom() - 1.0f, r.getCentreX(), r.getBottom() - 1.0f);
-            bowl.quadraticTo (r.getX() + 2.0f, r.getBottom() - 1.0f, r.getX() + 1.0f, r.getY() + r.getHeight() * 0.35f);
-            g.strokePath (bowl, stroke);
             for (int i = 0; i < 3; ++i)
-                g.fillEllipse (r.getX() + r.getWidth() * (0.3f + 0.2f * (float) i) - 1.0f, r.getY() + r.getHeight() * 0.62f - 1.0f, 2.0f, 2.0f);
-            juce::Path handles;
-            handles.startNewSubPath (r.getX() - 2.0f, r.getY() + r.getHeight() * 0.3f); handles.lineTo (r.getX() + 1.0f, r.getY() + r.getHeight() * 0.35f);
-            handles.startNewSubPath (r.getRight() + 2.0f, r.getY() + r.getHeight() * 0.3f); handles.lineTo (r.getRight() - 1.0f, r.getY() + r.getHeight() * 0.35f);
-            g.strokePath (handles, stroke);
-        }
-        else if (icon == "knife")             // STUTTER: coltello che trita
-        {
-            juce::Path blade;
-            blade.startNewSubPath (r.getX(), r.getY() + r.getHeight() * 0.55f);
-            blade.lineTo (r.getX() + r.getWidth() * 0.62f, r.getY() + r.getHeight() * 0.55f);
-            blade.lineTo (r.getX() + r.getWidth() * 0.62f, r.getY() + r.getHeight() * 0.18f);
-            blade.quadraticTo (r.getX() + r.getWidth() * 0.15f, r.getY() + r.getHeight() * 0.18f, r.getX(), r.getY() + r.getHeight() * 0.55f);
-            g.strokePath (blade, stroke);
-            g.fillRoundedRectangle (r.getX() + r.getWidth() * 0.62f, r.getY() + r.getHeight() * 0.3f, r.getWidth() * 0.38f, r.getHeight() * 0.18f, 1.5f);
-            for (int i = 0; i < 3; ++i)
-                g.fillRect (r.getX() + r.getWidth() * (0.05f + 0.22f * (float) i), r.getBottom() - 2.0f, r.getWidth() * 0.14f, 1.6f);
-        }
-        else if (icon == "phone")             // PHONE: cornetta
-        {
-            juce::Path h;
-            h.startNewSubPath (r.getX() + 2.0f, r.getY() + r.getHeight() * 0.35f);
-            h.quadraticTo (r.getCentreX(), r.getY() + 1.0f, r.getRight() - 2.0f, r.getY() + r.getHeight() * 0.35f);
-            g.strokePath (h, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-            g.fillRoundedRectangle (r.getX() + r.getWidth() * 0.2f, r.getY() + r.getHeight() * 0.52f, r.getWidth() * 0.6f, r.getHeight() * 0.42f, 2.5f);
-        }
-        else if (icon == "checkOff" || icon == "checkOn")
-        {
-            const auto box = r.reduced (0.5f);
-            juce::Path b; b.addRoundedRectangle (box, 2.5f);
-            g.setColour (icon == "checkOn" ? Ink::tomato : Ink::cream);
-            g.fillPath (wobble (b, 0.4f, 21, true, 3.0f));
-            sketch (g, b, 21, 1.6f);
-            if (icon == "checkOn")
             {
-                juce::Path tick;
-                tick.startNewSubPath (box.getX() + box.getWidth() * 0.22f, box.getCentreY());
-                tick.lineTo (box.getX() + box.getWidth() * 0.43f, box.getBottom() - box.getHeight() * 0.22f);
-                tick.lineTo (box.getRight() - box.getWidth() * 0.18f, box.getY() + box.getHeight() * 0.2f);
-                g.setColour (Ink::cream);
-                g.strokePath (tick, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                const float h = r.getHeight() * (i == 1 ? 0.48f : 0.26f);
+                const float x = ctr.x + (float) (i - 1) * r.getWidth() * 0.32f;
+                p.startNewSubPath (x, ctr.y - h); p.lineTo (x, ctr.y + h);
+            }
+            g.strokePath (p, pen (2.4f));
+        }
+        else if (name == "loop" || name == "reset")
+        {
+            const float rad = r.getWidth() * 0.42f, dir = name == "loop" ? 1.0f : -1.0f;
+            p.addCentredArc (ctr.x, ctr.y, rad, rad, 0.0f, 0.75f * dir, (twoPi - 0.35f) * dir, true);
+            g.strokePath (p, pen (2.2f));
+            const auto tip = ctr.getPointOnCircumference (rad, 0.75f * dir);
+            Path head;
+            head.addTriangle (-4.2f, 1.0f, 3.6f, 1.6f, -0.6f, -4.6f);
+            g.fillPath (head, AffineTransform::rotation ((name == "loop" ? -0.9f : 0.9f)).translated (tip));
+        }
+        else if (name == "save")
+        {
+            p.startNewSubPath (ctr.x, r.getY());             p.lineTo (ctr.x, r.getBottom() - 4.0f);
+            p.startNewSubPath (ctr.x - 4.0f, r.getBottom() - 8.0f); p.lineTo (ctr.x, r.getBottom() - 4.0f); p.lineTo (ctr.x + 4.0f, r.getBottom() - 8.0f);
+            p.startNewSubPath (r.getX(), r.getBottom());     p.lineTo (r.getRight(), r.getBottom());
+            g.strokePath (p, pen (2.2f));
+        }
+        else if (name == "gear")                        // opzioni: tre cursori
+        {
+            for (int i = 0; i < 3; ++i)
+            {
+                const float y = r.getY() + r.getHeight() * (0.2f + 0.3f * (float) i);
+                p.startNewSubPath (r.getX(), y); p.lineTo (r.getRight(), y);
+            }
+            g.strokePath (p, pen (1.6f));
+            const float kx[] = { 0.7f, 0.3f, 0.6f };
+            for (int i = 0; i < 3; ++i)
+                g.fillEllipse (r.getX() + r.getWidth() * kx[i] - 2.3f, r.getY() + r.getHeight() * (0.2f + 0.3f * (float) i) - 2.3f, 4.6f, 4.6f);
+        }
+    }
+
+    //==========================================================================
+    // Illustrazioni degli effetti (riquadro logico 100 x 56, centrato)
+    void drawColander (Graphics& g, Point<float> c, bool on)
+    {
+        // FILTRO: scolapasta con gli spaghetti
+        const auto t = AffineTransform::translation (c);
+        Path past;
+        for (int i = 0; i < 7; ++i)
+        {
+            const float x = -21.0f + 7.0f * (float) i;
+            past.startNewSubPath (x, -6.0f);
+            past.cubicTo (x - 7.0f, -22.0f - 3.0f * (float) (i % 3), x + 9.0f, -24.0f + 2.0f * (float) (i % 2), x + 5.0f, -6.0f);
+        }
+        past.applyTransform (t);
+        g.setColour (Ink::ink); g.strokePath (past, pen (5.0f));
+        g.setColour (Ink::cheese.interpolatedWith (Ink::mustard, 0.35f)); g.strokePath (past, pen (2.4f));
+        Path h;
+        h.addRoundedRectangle (-41.0f, -8.0f, 82.0f, 7.0f, 3.5f); h.applyTransform (t);
+        Path bowl;
+        bowl.startNewSubPath (-31.0f, -4.0f); bowl.cubicTo (-29.0f, 20.0f, -14.0f, 22.0f, 0.0f, 22.0f);
+        bowl.cubicTo (14.0f, 22.0f, 29.0f, 20.0f, 31.0f, -4.0f); bowl.closeSubPath(); bowl.applyTransform (t);
+        shape (g, bowl, on ? Ink::tomato : Colour (0xffd9cdb8), 5, 2.0f);
+        shape (g, h, on ? Ink::tomato.brighter (0.15f) : Colour (0xffe7dcc8), 6, 2.0f);
+        g.setColour (Ink::ink);
+        for (int row = 0; row < 2; ++row)
+            for (int i = 0; i < 5 - row; ++i)
+                g.fillEllipse (c.x + (-18.0f + 4.5f * (float) row) + 9.0f * (float) i - 1.7f, c.y + 4.0f + 7.0f * (float) row, 3.4f, 3.4f);
+    }
+
+    void drawChopping (Graphics& g, Point<float> c, bool on)
+    {
+        // STUTTER: la carota affettata a tempo
+        const auto col = on ? Ink::orange : Colour (0xffd9cdb8);
+        for (int i = 0; i < 4; ++i)                      // fette
+        {
+            const float x = c.x - 37.0f + 11.0f * (float) i, ry = 7.0f + 1.3f * (float) i;
+            shape (g, ellipse ({ x, c.y + 11.0f }, 4.2f, ry), col.brighter (0.25f), 11 + i, 1.7f);
+            g.setColour (Ink::ink.withAlpha (0.5f)); g.drawEllipse (x - 1.4f, c.y + 11.0f - ry * 0.4f, 2.8f, ry * 0.8f, 1.0f);
+        }
+        Path body;
+        body.startNewSubPath (c.x + 8.0f, c.y - 1.0f); body.quadraticTo (c.x + 26.0f, c.y - 5.0f, c.x + 31.0f, c.y + 6.0f);
+        body.quadraticTo (c.x + 33.0f, c.y + 19.0f, c.x + 8.0f, c.y + 23.0f); body.closeSubPath();
+        Path leaves;
+        for (int i = -1; i <= 1; ++i) { leaves.startNewSubPath (c.x + 30.0f, c.y + 9.0f); leaves.quadraticTo (c.x + 38.0f, c.y + 6.0f + 6.0f * (float) i, c.x + 43.0f, c.y + 6.0f + 11.0f * (float) i); }
+        g.setColour (Ink::ink); g.strokePath (leaves, pen (5.4f));
+        g.setColour (on ? Ink::basil : Colour (0xffb9b19d)); g.strokePath (leaves, pen (2.6f));
+        shape (g, body, col, 19, 1.9f);
+        // coltello
+        Path blade;
+        blade.startNewSubPath (-2.0f, -21.0f); blade.lineTo (13.0f, -21.0f); blade.lineTo (13.0f, 10.0f); blade.quadraticTo (-1.0f, 6.0f, -2.0f, -21.0f); blade.closeSubPath();
+        Path handle; handle.addRoundedRectangle (1.0f, -38.0f, 9.0f, 18.0f, 3.5f);
+        const auto t = AffineTransform::rotation (0.20f).translated (c.x - 2.0f, c.y + 9.0f);
+        blade.applyTransform (t); handle.applyTransform (t);
+        shape (g, blade, Colour (0xffeef1ee), 23, 1.9f);
+        shape (g, handle, on ? Ink::brick : Ink::woodDark.withSaturation (0.2f), 24, 1.9f);
+    }
+
+    void drawBanana (Graphics& g, Point<float> c, bool on)
+    {
+        // PHONE: la banana-telefono
+        Path b;
+        b.startNewSubPath (-30.0f, -13.0f);
+        b.cubicTo (-28.0f, 26.0f, 26.0f, 28.0f, 31.0f, -11.0f);
+        b.lineTo (24.0f, -14.0f);
+        b.cubicTo (17.0f, 6.0f, -12.0f, 8.0f, -21.0f, -15.0f);
+        b.closeSubPath();
+        const auto t = AffineTransform::rotation (-0.12f).translated (c.x, c.y + 6.0f);
+        b.applyTransform (t);
+        shape (g, b, on ? Ink::mustard : Colour (0xffe0d5bd), 31, 2.0f);
+        Path tip, tip2, ridge;
+        tip.addRoundedRectangle (-31.0f, -20.0f, 11.0f, 8.0f, 2.5f);
+        tip2.addRoundedRectangle (23.0f, -18.0f, 9.0f, 7.0f, 2.5f);
+        ridge.startNewSubPath (-23.0f, -6.0f); ridge.cubicTo (-14.0f, 16.0f, 16.0f, 15.0f, 26.0f, -7.0f);
+        for (auto* q : { &tip, &tip2, &ridge }) q->applyTransform (t);
+        shape (g, tip, Ink::woodDark, 32, 1.7f); shape (g, tip2, Ink::woodDark, 33, 1.7f);
+        g.setColour (Ink::ink.withAlpha (0.55f)); g.strokePath (ridge, pen (1.4f));
+        // squilla
+        Path w;
+        for (int s = -1; s <= 1; s += 2)
+            for (int i = 0; i < 2; ++i)
+            {
+                const float rr = 6.0f + 6.0f * (float) i;
+                const auto o = Point<float> (c.x + (float) s * 27.0f + (float) s * 3.0f, c.y - 12.0f);
+                w.addCentredArc (o.x, o.y, rr, rr, 0.0f, (float) s * 0.55f, (float) s * 1.75f, true);
+            }
+        g.setColour (Ink::ink.withAlpha (on ? 1.0f : 0.35f)); g.strokePath (w, pen (2.0f));
+    }
+
+    void drawEgg (Graphics& g, Point<float> c, float s, int seed)
+    {
+        Path w;
+        const int n = 26;
+        for (int i = 0; i < n; ++i)
+        {
+            const float a = twoPi * (float) i / (float) n;
+            const float r = s * (1.0f + 0.11f * std::sin (a * 3.0f + (float) seed) + 0.06f * std::sin (a * 5.0f + (float) seed * 2.0f));
+            const auto q = c.getPointOnCircumference (r, r * 0.86f, a);
+            if (i == 0) w.startNewSubPath (q); else w.lineTo (q);
+        }
+        w.closeSubPath();
+        shape (g, w, Colours::white, seed, 1.7f);
+        g.setColour (Ink::mustard);                    g.fillEllipse (Rectangle<float> (s * 0.92f, s * 0.92f).withCentre (c));
+        g.setColour (Ink::ink);                        g.drawEllipse (Rectangle<float> (s * 0.92f, s * 0.92f).withCentre (c), 1.5f);
+        g.setColour (Colours::white.withAlpha (0.8f)); g.fillEllipse (c.x - s * 0.27f, c.y - s * 0.28f, s * 0.24f, s * 0.18f);
+    }
+
+    // porzioni di pizza per la DURATA: 1/4, 1/2, 1, 2
+    void drawPortion (Graphics& g, Point<float> c, float R, int which, bool on)
+    {
+        auto pie = [&] (Point<float> o, float rad, float from, float to)
+        {
+            const float a0 = twoPi * from, a1 = twoPi * to;
+            Path crustP, inner;
+            if (to - from >= 0.999f) { crustP = ellipse (o, rad, rad); inner = ellipse (o, rad * 0.76f, rad * 0.76f); }
+            else
+            {
+                crustP.addPieSegment (o.x - rad, o.y - rad, rad * 2, rad * 2, a0, a1, 0.0f);
+                inner.addPieSegment (o.x - rad * 0.76f, o.y - rad * 0.76f, rad * 1.52f, rad * 1.52f, a0, a1, 0.0f);
+            }
+            g.setColour (on ? Ink::crust : Colour (0xffe0cfae)); g.fillPath (crustP);
+            g.setColour (on ? Ink::tomato : Colour (0xffcdb591)); g.fillPath (inner);
+            g.setColour (on ? Ink::cheese : Colour (0xfff0e4ca));
+            const int dots = jmax (1, roundToInt ((to - from) * 5.0f));
+            for (int i = 0; i < dots; ++i)
+            {
+                const auto q = o.getPointOnCircumference (rad * 0.45f, a0 + (a1 - a0) * ((float) i + 0.5f) / (float) dots);
+                g.fillEllipse (Rectangle<float> (rad * 0.36f, rad * 0.32f).withCentre (q));
+            }
+            g.setColour (Ink::ink); g.strokePath (crustP, pen (1.7f));
+        };
+        if (which == 0)      pie (c.translated (-R * 0.42f, R * 0.42f), R * 1.05f, 0.0f, 0.25f);
+        else if (which == 1) pie (c.translated (-R * 0.36f, 0.0f), R * 0.92f, 0.0f, 0.5f);
+        else if (which == 2) pie (c, R * 0.88f, 0.0f, 1.0f);
+        else { pie (c.translated (-R * 0.36f, -R * 0.22f), R * 0.68f, 0.0f, 1.0f); pie (c.translated (R * 0.36f, R * 0.22f), R * 0.68f, 0.0f, 1.0f); }
+    }
+
+    //==========================================================================
+    // La pizza grande: lo spicchio mancante in alto e l'indicatore
+    void drawPizza (Graphics& g, Point<float> c, float R)
+    {
+        const float gap = 0.25f;
+        Path pie;
+        pie.addPieSegment (c.x - R, c.y - R, R * 2, R * 2, gap, twoPi - gap, 0.0f);
+        const auto edge = wobble (pie, 1.3f, 31, true, 4.0f);
+        {
+            Graphics::ScopedSaveState ss (g);
+            g.reduceClipRegion (edge);
+            Random rng (7);
+
+            // cornicione con le bolle bruciacchiate del forno a legna
+            g.setGradientFill (ColourGradient (Ink::crust.brighter (0.35f), c.x, c.y - R * 0.75f, Ink::crust.darker (0.12f), c.x, c.y - R * 1.02f, true));
+            g.fillEllipse (c.x - R - 2, c.y - R - 2, R * 2 + 4, R * 2 + 4);
+            for (int i = 0; i < 34; ++i)
+            {
+                const auto q = c.getPointOnCircumference (R * (0.88f + 0.09f * rng.nextFloat()), rng.nextFloat() * twoPi);
+                const float s = 2.0f + 6.0f * rng.nextFloat();
+                g.setColour ((i % 4 == 0 ? Colour (0xff6b3b1c) : Colour (0xffbe7631)).withAlpha (0.55f));
+                g.fillEllipse (Rectangle<float> (s * 1.3f, s).withCentre (q));
+            }
+            // pomodoro
+            const float Rs = R * 0.80f;
+            const auto sauce = wobble (ellipse (c, Rs, Rs), 2.6f, 44, true, 6.0f);
+            g.setColour (Ink::tomato); g.fillPath (sauce);
+            for (int i = 0; i < 60; ++i)
+            {
+                const auto q = c.getPointOnCircumference (Rs * std::sqrt (rng.nextFloat()) * 0.95f, rng.nextFloat() * twoPi);
+                g.setColour ((i & 1 ? Ink::orange : Colour (0xffb02a18)).withAlpha (0.45f));
+                g.fillEllipse (Rectangle<float> (4.0f, 2.6f).withCentre (q));
+            }
+            g.setColour (Ink::ink.withAlpha (0.65f)); g.strokePath (sauce, pen (1.3f));
+
+            // mozzarella filante
+            for (int i = 0; i < 10; ++i)
+            {
+                const float a = (float) i / 10.0f * twoPi + 0.35f + rng.nextFloat() * 0.3f;
+                const auto q = c.getPointOnCircumference (Rs * (i % 3 == 0 ? 0.26f : 0.66f), a);
+                const float s = R * (0.13f + 0.07f * rng.nextFloat());
+                const auto bl = wobble (ellipse (q, s * 1.2f, s), 2.2f, 60 + i, true, 4.0f);
+                g.setColour (Ink::cheese); g.fillPath (bl);
+                g.setColour (Colours::white.withAlpha (0.8f)); g.fillEllipse (Rectangle<float> (s * 0.8f, s * 0.45f).withCentre (q.translated (-s * 0.25f, -s * 0.3f)));
+                g.setColour (Colour (0xffd98f3a).withAlpha (0.55f)); g.fillEllipse (Rectangle<float> (s * 0.42f, s * 0.36f).withCentre (q.translated (s * 0.4f, s * 0.25f)));
+                g.setColour (Ink::ink.withAlpha (0.55f)); g.strokePath (bl, pen (1.1f));
+            }
+            // salame piccante
+            for (int i = 0; i < 6; ++i)
+            {
+                const auto q = c.getPointOnCircumference (Rs * (i % 2 ? 0.74f : 0.44f), ((float) i + 0.5f) / 6.0f * twoPi);
+                const float s = R * 0.125f;
+                g.setColour (Ink::ink.withAlpha (0.35f)); g.fillEllipse (Rectangle<float> (s * 2, s * 2).withCentre (q.translated (1.5f, 2.0f)));
+                const auto pp = wobble (ellipse (q, s, s), 0.6f, 80 + i, true, 3.0f);
+                g.setColour (Colour (0xffb3261a)); g.fillPath (pp);
+                g.setColour (Colour (0xffe8735a)); for (int k = 0; k < 4; ++k) g.fillEllipse (Rectangle<float> (2.4f, 2.0f).withCentre (q.getPointOnCircumference (s * 0.5f, (float) k * 1.7f + (float) i)));
+                g.setColour (Ink::ink); g.strokePath (pp, pen (1.4f));
+            }
+            // basilico
+            for (int i = 0; i < 4; ++i)
+            {
+                const float a = (float) i / 4.0f * twoPi + 0.95f, L = R * 0.19f;
+                const auto tr = AffineTransform::rotation (a * 1.7f).translated (c.getPointOnCircumference (Rs * 0.56f, a));
+                Path leaf;
+                leaf.startNewSubPath (-L, 0.0f); leaf.quadraticTo (-L * 0.1f, -L * 0.95f, L, 0.0f); leaf.quadraticTo (-L * 0.1f, L * 0.95f, -L, 0.0f); leaf.closeSubPath();
+                g.setColour (Ink::basil); g.fillPath (leaf, tr);
+                Path vein; vein.startNewSubPath (-L * 0.8f, 0.0f); vein.lineTo (L * 0.75f, 0.0f);
+                g.setColour (Colour (0xffa6cf86)); g.strokePath (vein, pen (1.2f), tr);
+                g.setColour (Ink::ink); g.strokePath (leaf, pen (1.4f), tr);
+            }
+            // tagli
+            g.setColour (Ink::ink.withAlpha (0.3f));
+            for (int k = 1; k < 6; ++k)
+            {
+                Path cut; cut.startNewSubPath (c); cut.lineTo (c.getPointOnCircumference (R, gap + (twoPi - 2 * gap) * (float) k / 6.0f));
+                g.strokePath (cut, pen (1.3f));
             }
         }
+        g.setColour (Ink::ink); g.strokePath (edge, pen (2.6f));
     }
 
-    //==========================================================================
-    // La pizza (disegnata una volta con lo spicchio mancante in alto: e l'indicatore)
-    void drawPizza (juce::Graphics& g, juce::Point<float> c, float R)
+    // fiamme: una lingua per ogni barra della forma d'onda
+    Path flames (const std::vector<float>& h, Rectangle<float> r, float scale, int seed)
     {
-        using namespace juce;
-        const float gap = 0.27f;                                    // meta dello spicchio mancante (rad)
-        Path pie;
-        pie.addPieSegment (c.x - R, c.y - R, R * 2, R * 2, gap, MathConstants<float>::twoPi - gap, 0.0f);
-        const auto pieW = wobble (pie, 0.9f, 31, true, 4.0f);
-
-        // ombra sul piatto
-        g.setColour (juce::Colours::black.withAlpha (0.3f));
-        g.fillPath (pieW, AffineTransform::translation (3.0f, 5.0f));
-
+        Path p;
+        const int n = (int) h.size();
+        const float bw = r.getWidth() / (float) n, yb = r.getBottom() + 4.0f;
+        Random rng (seed);
+        p.startNewSubPath (r.getX() - 4.0f, yb);
+        for (int i = 0; i < n; ++i)
         {
-        Graphics::ScopedSaveState ss (g);
-        g.reduceClipRegion (pieW);
-
-        // cornicione
-        g.setGradientFill (ColourGradient (Ink::crust.brighter (0.15f), c.x - R * 0.5f, c.y - R * 0.6f,
-                                           Ink::crust.darker (0.15f), c.x + R * 0.6f, c.y + R * 0.7f, false));
-        g.fillEllipse (c.x - R, c.y - R, R * 2, R * 2);
-        Random rng (7);
-        g.setColour (Colour (0xffb9772f).withAlpha (0.55f));
-        for (int i = 0; i < 70; ++i)
-        {
-            const float a = rng.nextFloat() * MathConstants<float>::twoPi, rr = R * (0.86f + 0.11f * rng.nextFloat());
-            const float s = 1.0f + 2.2f * rng.nextFloat();
-            g.fillEllipse (c.x + std::sin (a) * rr - s * 0.5f, c.y - std::cos (a) * rr - s * 0.5f, s, s * 0.7f);
+            const float x0 = r.getX() + bw * (float) i, x1 = x0 + bw;
+            const float a = h[(size_t) i] * scale * (0.86f + 0.14f * rng.nextFloat()), nx = (i + 1 < n ? h[(size_t) i + 1] : a) * scale;
+            const float tip = x0 + bw * (0.72f + 0.35f * rng.nextFloat());                // la fiamma si piega verso destra
+            const float yt = r.getBottom() - a, yv = r.getBottom() - 0.50f * jmin (a, nx) - 1.0f;
+            // pancia larga a sinistra, punta arricciata
+            p.cubicTo (x0 - bw * 0.22f, yt + a * 0.34f, x0 + bw * 0.62f, yt + a * 0.26f, tip, yt);
+            p.cubicTo (tip - bw * 0.10f, yt + a * 0.16f, x1 + bw * 0.34f, yv - a * 0.16f, x1, yv);
         }
-
-        // salsa
-        const float Rs = R * 0.82f;
-        Path sauce; sauce.addEllipse (c.x - Rs, c.y - Rs, Rs * 2, Rs * 2);
-        const auto sauceW = wobble (sauce, 2.4f, 44, true, 6.0f);
-        g.setColour (Ink::tomato);
-        g.fillPath (sauceW);
-        g.setColour (Colour (0xffb83620).withAlpha (0.5f));
-        for (int i = 0; i < 40; ++i)
-        {
-            const float a = rng.nextFloat() * MathConstants<float>::twoPi, rr = Rs * std::sqrt (rng.nextFloat());
-            g.fillEllipse (c.x + std::sin (a) * rr, c.y - std::cos (a) * rr, 2.0f, 1.4f);
-        }
-        sketch (g, sauce, 44, 1.2f, Ink::ink.withAlpha (0.55f));
-
-        // mozzarella a chiazze
-        for (int i = 0; i < 9; ++i)
-        {
-            const float a = (float) i / 9.0f * MathConstants<float>::twoPi + rng.nextFloat() * 0.5f;
-            const float rr = Rs * (i % 3 == 0 ? 0.2f : 0.55f + 0.18f * rng.nextFloat());
-            const float s = R * (0.17f + 0.08f * rng.nextFloat());
-            Path blob; blob.addEllipse (c.x + std::sin (a) * rr - s, c.y - std::cos (a) * rr - s * 0.8f, s * 2, s * 1.6f);
-            const auto bw = wobble (blob, 1.8f, 60 + i, true, 4.0f);
-            g.setColour (Ink::cheese);
-            g.fillPath (bw);
-            g.setColour (Ink::ink.withAlpha (0.45f));
-            g.strokePath (bw, PathStrokeType (1.0f));
-        }
-
-        // salame piccante
-        for (int i = 0; i < 6; ++i)
-        {
-            const float a = ((float) i + 0.5f) / 6.0f * MathConstants<float>::twoPi;
-            const float rr = Rs * (i % 2 ? 0.62f : 0.36f);
-            const float s = R * 0.12f;
-            const auto pc = Point<float> (c.x + std::sin (a) * rr, c.y - std::cos (a) * rr);
-            Path pep; pep.addEllipse (pc.x - s, pc.y - s, s * 2, s * 2);
-            g.setColour (Colour (0xffa92c1c));
-            g.fillPath (pep);
-            g.setColour (Colour (0xff7d1f13).withAlpha (0.6f));
-            for (int k = 0; k < 4; ++k)
-                g.fillEllipse (pc.x + (rng.nextFloat() - 0.5f) * s, pc.y + (rng.nextFloat() - 0.5f) * s, 2.0f, 2.0f);
-            g.setColour (Ink::ink.withAlpha (0.7f));
-            g.strokePath (wobble (pep, 0.5f, 80 + i, true, 3.0f), PathStrokeType (1.2f));
-        }
-
-        // basilico
-        for (int i = 0; i < 4; ++i)
-        {
-            const float a = (float) i / 4.0f * MathConstants<float>::twoPi + 0.9f;
-            const float rr = Rs * 0.5f;
-            const auto lc = Point<float> (c.x + std::sin (a) * rr, c.y - std::cos (a) * rr);
-            Path leaf;
-            const float L = R * 0.2f;
-            leaf.startNewSubPath (-L, 0.0f);
-            leaf.quadraticTo (0.0f, -L * 0.75f, L, 0.0f);
-            leaf.quadraticTo (0.0f, L * 0.75f, -L, 0.0f);
-            leaf.closeSubPath();
-            const auto tr = AffineTransform::rotation (a * 1.7f).translated (lc);
-            g.setColour (Ink::basil);
-            g.fillPath (leaf, tr);
-            g.setColour (Ink::ink.withAlpha (0.7f));
-            g.strokePath (leaf, PathStrokeType (1.1f), tr);
-            Path vein; vein.startNewSubPath (-L * 0.8f, 0.0f); vein.lineTo (L * 0.8f, 0.0f);
-            g.setColour (Colour (0xff8fc27a));
-            g.strokePath (vein, PathStrokeType (0.8f), tr);
-        }
-
-        // tagli degli spicchi
-        g.setColour (Ink::ink.withAlpha (0.35f));
-        for (int k = 1; k < 6; ++k)
-        {
-            const float a = gap + (MathConstants<float>::twoPi - 2.0f * gap) * (float) k / 6.0f;
-            Path cut; cut.startNewSubPath (c); cut.lineTo (c.x + std::sin (a) * R, c.y - std::cos (a) * R);
-            g.strokePath (wobble (cut, 0.4f, 90 + k, false, 4.0f), PathStrokeType (1.2f));
-        }
-
-        }
-        sketch (g, pie, 31, 2.4f);
+        p.lineTo (r.getRight() + 4.0f, yb);
+        p.closeSubPath();
+        return p;
     }
 }
 
 //==============================================================================
-RiserLookAndFeel::RiserLookAndFeel()
+RiserLookAndFeel::RiserLookAndFeel() { setColour (TooltipWindow::textColourId, Ink::ink); }
+
+void RiserLookAndFeel::drawTooltip (Graphics& g, const String& t, int w, int h)
 {
-    setColour (juce::TooltipWindow::textColourId, Ink::ink);
+    const auto r = Rectangle<float> (0.0f, 0.0f, (float) w, (float) h);
+    g.setColour (Ink::ink);   g.fillRoundedRectangle (r, 5.0f);
+    g.setColour (Ink::cream); g.fillRoundedRectangle (r.reduced (1.5f), 4.0f);
+    g.setColour (Ink::ink);
+    g.setFont (hand (15.0f, 0.0f));
+    g.drawFittedText (t, r.reduced (5.0f, 1.0f).toNearestInt(), Justification::centred, 4, 0.8f);
 }
 
-void RiserLookAndFeel::drawTooltip (juce::Graphics& g, const juce::String& text, int w, int h)
+void RiserLookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int w, int h, float pos,
+                                         float startAngle, float endAngle, Slider& s)
 {
-    sketchBox (g, juce::Rectangle<float> (0.0f, 0.0f, (float) w, (float) h).reduced (2.0f), 5.0f, Ink::cream, 3, 1.6f, 0.0f);
-    g.setFont (handFont (15.0f));
-    handText (g, text, juce::Rectangle<float> (0.0f, 0.0f, (float) w, (float) h).reduced (6.0f, 2.0f), juce::Justification::centred);
-}
+    const auto c = Rectangle<int> (x, y, w, h).toFloat().getCentre();
+    const float R = (float) jmin (w, h) * 0.5f - 27.0f;
 
-void RiserLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos,
-                                         float startAngle, float endAngle, juce::Slider& s)
-{
-    using namespace juce;
-    const auto bounds = Rectangle<int> (x, y, w, h).toFloat();
-    const auto c = bounds.getCentre();
-    const float R = jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f - 18.0f;
-
-    // tacche intorno alla pizza: piene fino al valore
-    const int ticks = 21;
-    for (int i = 0; i < ticks; ++i)
+    // il piatto della pala (qui e non nello sfondo: deve stare davanti alle fiamme)
     {
-        const float t = (float) i / (float) (ticks - 1);
-        const float a = startAngle + t * (endAngle - startAngle);
-        const auto p = c.getPointOnCircumference (R + 12.0f, a);
-        const bool lit = t <= pos + 0.001f;
-        const float r = lit ? 3.4f : 2.6f;
-        if (lit)
-        {
-            g.setColour (Ink::tomato);
-            g.fillEllipse (p.x - r, p.y - r, r * 2, r * 2);
-            g.setColour (Ink::ink);
-            g.drawEllipse (p.x - r, p.y - r, r * 2, r * 2, 1.0f);
-        }
-        else
-        {
-            g.setColour (Ink::ink.withAlpha (0.4f));
-            g.drawEllipse (p.x - r, p.y - r, r * 2, r * 2, 1.2f);
-        }
+        Graphics::ScopedSaveState ss (g);
+        const auto pala = ellipse (c, R + 7.0f, R + 7.0f);
+        g.reduceClipRegion (Rectangle<float> ((float) x, (float) y, (float) w, c.y + R * 0.80f - (float) y).getSmallestIntegerContainer());
+        g.setColour (Ink::ink); g.fillPath (pala, AffineTransform::translation (3.0f, 5.0f));
+        shape (g, pala, Ink::wood, 46, 2.5f);
     }
 
-    // pizza (in cache), ruotata: lo spicchio mancante indica il valore
-    const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+    // la scala del piccante
+    const int n = 11;
+    for (int i = 0; i < n; ++i)
+    {
+        const float t = (float) i / (float) (n - 1), a = startAngle + t * (endAngle - startAngle);
+        const bool lit = pos >= t - 0.049f && pos > 0.001f;
+        chilli (g, c.getPointOnCircumference (R + 16.0f, a), a, lit ? 18.0f + 5.0f * t : 16.0f + 5.0f * t, lit);
+    }
+
+    const float scale = g.getInternalContext().getPhysicalPixelScaleFactor(), side = R * 2.0f + 20.0f;
     if (pizzaCache.isNull() || std::abs (pizzaCacheRadius - R) > 0.5f || std::abs (pizzaCacheScale - scale) > 0.01f)
     {
         pizzaCacheRadius = R; pizzaCacheScale = scale;
-        const float side = R * 2.0f + 20.0f;
         pizzaCache = Image (Image::ARGB, jmax (1, roundToInt (side * scale)), jmax (1, roundToInt (side * scale)), true);
         Graphics pg (pizzaCache);
         pg.addTransform (AffineTransform::scale (scale));
         drawPizza (pg, { side * 0.5f, side * 0.5f }, R);
     }
-    const float side = R * 2.0f + 20.0f;
-    const float angle = startAngle + pos * (endAngle - startAngle);
-    g.setOpacity (1.0f);              // drawImage usa l'opacita del colore corrente
-    g.drawImageTransformed (pizzaCache,
-        AffineTransform::scale (1.0f / pizzaCacheScale)
-            .translated (-side * 0.5f, -side * 0.5f)
-            .rotated (angle)
-            .translated (c.x, c.y));
-
-    // al passaggio del mouse un filo di farina intorno
+    // ombra ferma, pizza che gira
+    g.setColour (Ink::ink.withAlpha (0.35f));
+    g.fillEllipse (Rectangle<float> (R * 2, R * 2).withCentre (c.translated (2.5f, 5.0f)));
+    g.setOpacity (1.0f);
+    g.setImageResamplingQuality (Graphics::highResamplingQuality);
+    g.drawImageTransformed (pizzaCache, AffineTransform::scale (1.0f / pizzaCacheScale).translated (-side * 0.5f, -side * 0.5f)
+                                            .rotated (startAngle + pos * (endAngle - startAngle)).translated (c.x, c.y));
     if (s.isMouseOverOrDragging())
     {
-        Path ring; ring.addEllipse (c.x - R - 4.0f, c.y - R - 4.0f, (R + 4.0f) * 2, (R + 4.0f) * 2);
-        g.setColour (Ink::ink.withAlpha (0.35f));
-        g.strokePath (wobble (ring, 0.8f, 5), PathStrokeType (1.5f));
+        g.setColour (Ink::cream.withAlpha (0.9f));
+        g.strokePath (ellipse (c, R + 3.0f, R + 3.0f), pen (2.0f));
     }
 }
 
-void RiserLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour&, bool highlighted, bool down)
+void RiserLookAndFeel::drawButtonBackground (Graphics& g, Button& b, const Colour&, bool over, bool down)
 {
     const auto style = b.getProperties()["style"].toString();
-    const bool forced = (bool) b.getProperties()["forceOn"];
-    const bool on = b.getToggleState() || forced;
-    auto r = b.getLocalBounds().toFloat().reduced (3.0f, 3.0f);
-    const int seed = (int) b.getButtonText().hashCode() & 63;
+    const bool on = b.getToggleState() || (bool) b.getProperties()["forceOn"];
+    auto r = b.getLocalBounds().toFloat().reduced (3.0f).withTrimmedBottom (2.0f);
+    const int seed = (int) (b.getButtonText().length() * 7 + b.getWidth()) & 63;
+    if (style == "check" || style == "icon") return;
+    if (down) r.translate (1.2f, 2.0f);
 
-    if (style == "row" || style == "check")
-        return;                                     // solo testo e spia
-
-    if (down) r.translate (1.0f, 1.0f);
-    juce::Colour fill = on ? (style == "loop" ? Ink::basil : Ink::tomato) : Ink::cream;
-    if (highlighted && ! on) fill = fill.darker (0.06f);
-    if (! b.isEnabled() && ! forced) fill = fill.withMultipliedAlpha (0.6f);
-    sketchBox (g, r, 6.0f, fill, seed + 1, 2.0f, down ? 1.0f : 3.0f);
+    if (style == "fx")
+    {
+        const Colour onCols[] = { Colour (0xffbfe0b0), Colour (0xffffc9a0), Colour (0xffffe59a) };
+        const int k = b.getProperties()["index"];
+        shape (g, roundRect (r, 10.0f), on ? onCols[k] : over ? Ink::cream : Ink::paper.brighter (0.25f), seed + k, 2.3f, down ? 1.0f : 3.5f);
+        return;
+    }
+    if (style == "eggs")
+    {
+        shape (g, roundRect (r, 10.0f), over && b.isEnabled() ? Ink::cream.brighter (0.4f) : Ink::cream, seed, 2.0f, down ? 1.0f : 3.0f);
+        return;
+    }
+    Colour fill = on ? (style == "loop" ? Ink::basil : Ink::tomato) : Ink::cream;
+    if (over && ! on) fill = Colours::white;
+    if (! b.isEnabled()) fill = fill.interpolatedWith (Ink::stone, 0.6f);
+    shape (g, roundRect (r, jmin (12.0f, r.getHeight() * 0.42f)), fill, seed, 2.2f, down ? 1.0f : 3.5f);
 }
 
-void RiserLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool highlighted, bool down)
+void RiserLookAndFeel::drawButtonText (Graphics& g, TextButton& b, bool over, bool down)
 {
     const auto style = b.getProperties()["style"].toString();
-    const bool forced = (bool) b.getProperties()["forceOn"];
-    const bool on = b.getToggleState() || forced;
+    const bool on = b.getToggleState() || (bool) b.getProperties()["forceOn"];
     auto r = b.getLocalBounds().toFloat();
-    if (down) r.translate (1.0f, 1.0f);
-    const float alpha = (b.isEnabled() || forced) ? 1.0f : 0.45f;
+    if (down) r.translate (1.2f, 2.0f);
 
-    if (style == "row")
-    {
-        // spia rotonda (pomodoro quando e acceso) e scritta, centrate nella colonna
-        const float d = 13.0f;
-        g.setFont (handFont (19.0f, 0.06f));
-        const float tw = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), b.getButtonText());
-        const float x0 = r.getCentreX() - (d + 8.0f + tw) * 0.5f;
-        auto led = juce::Rectangle<float> (x0, r.getCentreY() - d * 0.5f, d, d);
-        juce::Path lp; lp.addEllipse (led);
-        g.setColour (on ? Ink::tomato : Ink::cream);
-        g.fillPath (lp);
-        if (on)
-        {
-            g.setColour (juce::Colours::white.withAlpha (0.55f));
-            g.fillEllipse (led.getX() + 3.0f, led.getY() + 2.5f, 3.5f, 2.5f);
-        }
-        sketch (g, lp, 7, 1.5f);
-        handText (g, b.getButtonText(), { x0 + d + 8.0f, r.getY(), tw + 4.0f, r.getHeight() }, juce::Justification::centredLeft,
-                  Ink::ink.withMultipliedAlpha (highlighted ? 1.0f : 0.88f));
-        return;
-    }
-
-    if (style == "check")
-    {
-        const float d = 15.0f;
-        drawIcon (g, on ? "checkOn" : "checkOff", { r.getX() + 4.0f, r.getCentreY() - d * 0.5f, d, d }, Ink::ink);
-        g.setFont (handFont (17.0f, 0.06f));
-        handText (g, b.getButtonText(), r.withTrimmedLeft (d + 12.0f), juce::Justification::centredLeft);
-        return;
-    }
-
-    const juce::Colour col = (on ? Ink::onText : Ink::btnText).withMultipliedAlpha (alpha);
-    const auto icon = b.getProperties()["icon"].toString();
     if (style == "icon")
     {
-        drawIcon (g, icon, r.withSizeKeepingCentre (14.0f, 12.0f), Ink::ink);
+        const auto e = r.reduced (2.0f);
+        g.setColour (over ? Colours::white : Ink::cream); g.fillEllipse (e);
+        g.setColour (Ink::ink);                           g.drawEllipse (e, 1.6f);
+        icon (g, "gear", r.withSizeKeepingCentre (11.0f, 11.0f), Ink::ink);
+        return;
+    }
+    if (style == "fx")
+    {
+        const int k = b.getProperties()["index"];
+        const auto c = Point<float> (r.getCentreX(), r.getY() + 37.0f);
+        {
+            Graphics::ScopedSaveState ss (g);
+            g.addTransform (AffineTransform::scale (k == 1 ? 1.14f : 1.2f, k == 1 ? 1.14f : 1.2f, c.x, c.y));
+            if (k == 0) drawColander (g, c.translated (0.0f, 2.0f), on);
+            if (k == 1) drawChopping (g, c.translated (-4.0f, 2.0f), on);
+            if (k == 2) drawBanana (g, c, on);
+        }
+        const auto f = sign (15.5f, 0.02f);
+        const auto t = b.getButtonText();
+        g.setFont (f);
+        const float tw = widthOf (f, t), d = 9.0f, x0 = r.getCentreX() - (tw + d + 6.0f) * 0.5f, y = r.getBottom() - 32.0f;
+        const auto led = Rectangle<float> (x0, y + 5.5f, d, d);
+        g.setColour (on ? Ink::tomato : Ink::stone); g.fillEllipse (led);
+        g.setColour (Ink::ink);                      g.drawEllipse (led, 1.6f);
+        text (g, t, { x0 + d + 6.0f, y, tw + 4.0f, 20.0f }, Justification::centredLeft, on ? Ink::ink : Ink::ink.withAlpha (0.65f));
+        return;
+    }
+    if (style == "eggs")
+    {
+        // padella con uno (MONO) o due uova (STEREO)
+        const auto c = Point<float> (r.getX() + 47.0f, r.getCentreY() - 1.0f);
+        Path handle; handle.addRoundedRectangle (c.x + 24.0f, c.y - 4.0f, 32.0f, 8.0f, 4.0f);
+        handle.applyTransform (AffineTransform::rotation (0.35f, c.x, c.y));
+        shape (g, handle, Ink::brick, 3, 1.8f);
+        shape (g, ellipse (c, 28.0f, 21.0f), Colour (0xff4a4543), 4, 2.2f);
+        g.setColour (Colours::white.withAlpha (0.18f)); g.drawEllipse (Rectangle<float> (46.0f, 33.0f).withCentre (c), 1.5f);
+        if (on) { drawEgg (g, c.translated (-10.5f, -1.0f), 11.5f, 5); drawEgg (g, c.translated (10.5f, 1.5f), 11.5f, 8); }
+        else      drawEgg (g, c, 13.5f, 5);
+        const auto tr = r.withTrimmedLeft (84.0f).withTrimmedRight (6.0f);
+        g.setFont (sign (18.0f));
+        text (g, b.getButtonText(), tr.withTrimmedBottom (b.isEnabled() ? 0.0f : 13.0f), Justification::centred);
+        if (! b.isEnabled())
+        {
+            g.setFont (hand (12.0f, 0.02f));
+            text (g, "dalla voce", tr.withTrimmedTop (26.0f), Justification::centred, Ink::ink.withAlpha (0.65f));
+        }
+        return;
+    }
+    if (style == "check")
+    {
+        const auto box = Rectangle<float> (r.getX() + 4.0f, r.getCentreY() - 8.0f, 16.0f, 16.0f);
+        shape (g, roundRect (box, 3.0f), on ? Ink::tomato : Colours::white, 21, 1.8f);
+        if (on)
+        {
+            Path k; k.startNewSubPath (box.getX() + 3.5f, box.getCentreY()); k.lineTo (box.getX() + 7.0f, box.getBottom() - 4.0f); k.lineTo (box.getRight() - 2.5f, box.getY() + 3.5f);
+            g.setColour (Colours::white); g.strokePath (k, pen (2.4f));
+        }
+        g.setFont (sign (15.0f));
+        text (g, b.getButtonText(), r.withTrimmedLeft (28.0f), Justification::centredLeft);
         return;
     }
 
-    g.setFont (handFont ((float) b.getProperties().getWithDefault ("size", 18.0f), 0.06f));
-    const auto text = b.getButtonText();
-    const float tw = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), text);
-    const float iw = icon.isNotEmpty() ? 13.0f : 0.0f, gap = icon.isNotEmpty() ? 7.0f : 0.0f;
-    float xx = r.getCentreX() - (iw + gap + tw) * 0.5f;
-    if (icon.isNotEmpty())
-    {
-        drawIcon (g, icon, { xx, r.getCentreY() - iw * 0.5f - 0.5f, iw, iw }, col);
-        xx += iw + gap;
-    }
-    handText (g, text, { xx, r.getY(), tw + 4.0f, r.getHeight() - 1.0f }, juce::Justification::centredLeft, col);
+    const auto f = sign ((float) b.getProperties().getWithDefault ("size", 16.0f), 0.01f);
+    const auto t = b.getButtonText();
+    const auto ic = b.getProperties()["icon"].toString();
+    const auto col = (on ? Ink::cream : Ink::ink).withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.5f);
+    const float tw = widthOf (f, t), iw = ic.isNotEmpty() ? 13.0f : 0.0f, gap = ic.isNotEmpty() ? 6.0f : 0.0f;
+    float x = r.getCentreX() - (iw + gap + tw) * 0.5f;
+    const float cy = r.getCentreY() - 1.0f;
+    if (iw > 0.0f) { icon (g, ic, { x, cy - 6.5f, iw, iw }, col); x += iw + gap; }
+    g.setFont (f);
+    text (g, t, { x, cy - 13.0f, tw + 4.0f, 26.0f }, Justification::centredLeft, col);
 }
 
-void RiserLookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float, float,
-                                         juce::Slider::SliderStyle, juce::Slider& s)
+void RiserLookAndFeel::drawLinearSlider (Graphics& g, int x, int y, int w, int h, float pos, float, float,
+                                         Slider::SliderStyle, Slider& s)
 {
-    // QUANTITA: un mattarello che scorre sulla pasta
-    const float cy = (float) y + (float) h * 0.5f;
-    const float x0 = (float) x + 8.0f, x1 = (float) (x + w) - 8.0f;
-    juce::Path track; track.addRoundedRectangle (x0, cy - 4.0f, x1 - x0, 8.0f, 4.0f);
-    g.setColour (Ink::cream);
-    g.fillPath (track);
-    {
-        juce::Graphics::ScopedSaveState ss (g);
-        g.reduceClipRegion (juce::Rectangle<float> (x0, cy - 6.0f, juce::jmax (0.0f, pos - x0), 12.0f).toNearestInt());
-        g.setColour (Ink::tomato);
-        g.fillPath (track);
-    }
-    sketch (g, track, 13, 1.5f);
+    // QUANTITA: il mattarello che scorre
+    const float cy = (float) y + (float) h * 0.5f, x0 = (float) x + 4.0f, x1 = (float) (x + w) - 4.0f;
+    const auto track = roundRect ({ x0, cy - 4.0f, x1 - x0, 8.0f }, 4.0f);
+    g.setColour (Colours::white); g.fillPath (track);
+    g.setColour (Ink::tomato);    g.fillRoundedRectangle (x0, cy - 4.0f, jmax (8.0f, pos - x0), 8.0f, 4.0f);
+    g.setColour (Ink::ink);       g.strokePath (track, pen (1.7f));
+    const float px = jlimit (x0 + 15.0f, x1 - 15.0f, jmap (pos, (float) x, (float) (x + w), x0 + 15.0f, x1 - 15.0f));
+    shape (g, roundRect ({ px - 17.0f, cy - 2.5f, 34.0f, 5.0f }, 2.5f), Ink::woodDark, 13, 1.4f);
+    shape (g, roundRect ({ px - 11.0f, cy - 7.0f, 22.0f, 14.0f }, 4.0f), s.isMouseOverOrDragging() ? Ink::wood.brighter (0.25f) : Ink::wood, 14, 1.7f);
+}
 
-    const float px = juce::jlimit (x0, x1, pos);
-    juce::Path pin; pin.addRoundedRectangle (px - 10.0f, cy - 6.5f, 20.0f, 13.0f, 6.0f);
-    g.setColour (Ink::ink.withAlpha (0.25f));
-    g.fillPath (pin, juce::AffineTransform::translation (1.5f, 2.0f));
-    g.setColour (s.isMouseOverOrDragging() ? Ink::wood.brighter (0.1f) : Ink::wood);
-    g.fillPath (pin);
-    sketch (g, pin, 14, 1.5f);
-    g.setColour (Ink::ink.withAlpha (0.5f));
-    g.drawLine (px - 4.0f, cy - 4.0f, px - 4.0f, cy + 4.0f, 1.0f);
-    g.drawLine (px + 4.0f, cy - 4.0f, px + 4.0f, cy + 4.0f, 1.0f);
+//==============================================================================
+SegmentSelector::SegmentSelector (RangedAudioParameter& param, StringArray v, Style st)
+    : values (std::move (v)), style (st),
+      attachment (param, [this] (float value) { index = jlimit (0, values.size() - 1, roundToInt (value)); repaint(); })
+{
+    setMouseCursor (MouseCursor::PointingHandCursor);
+    attachment.sendInitialUpdate();
+}
+
+void SegmentSelector::mouseMove (const MouseEvent& e)
+{
+    const int k = jlimit (0, values.size() - 1, e.x * values.size() / jmax (1, getWidth()));
+    if (k != hover) { hover = k; repaint(); }
+}
+
+void SegmentSelector::mouseDown (const MouseEvent& e)
+{
+    const int k = jlimit (0, values.size() - 1, e.x * values.size() / jmax (1, getWidth()));
+    if (k == index) return;
+    index = k;
+    attachment.setValueAsCompleteGesture ((float) index);
+    repaint();
+}
+
+void SegmentSelector::paint (Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat().reduced (3.0f).withTrimmedBottom (2.0f);
+    const int n = values.size();
+    const float sw = r.getWidth() / (float) n;
+    shape (g, roundRect (r, 10.0f), Ink::cream, 9 + n, 2.0f, 3.0f);
+    for (int i = 0; i < n; ++i)
+    {
+        auto c = Rectangle<float> (r.getX() + sw * (float) i, r.getY(), sw, r.getHeight());
+        const bool on = i == index;
+        if (on)               { g.setColour (Ink::mustard);                  g.fillRoundedRectangle (c.reduced (3.0f), 7.0f);
+                                g.setColour (Ink::ink);                      g.drawRoundedRectangle (c.reduced (3.0f), 7.0f, 1.6f); }
+        else if (i == hover)  { g.setColour (Ink::mustard.withAlpha (0.3f)); g.fillRoundedRectangle (c.reduced (3.0f), 7.0f); }
+
+        if (style == pies)
+        {
+            drawPortion (g, { c.getCentreX(), c.getY() + 18.0f }, 13.0f, i, on || i == hover);
+            g.setFont (sign (12.5f));
+            text (g, values[i], c.withTop (c.getBottom() - 18.0f).withTrimmedBottom (3.0f), Justification::centred, on ? Ink::ink : Ink::ink.withAlpha (0.7f));
+        }
+        else
+        {
+            g.setFont (sign (14.0f));
+            text (g, values[i], c, Justification::centred, on ? Ink::ink : Ink::ink.withAlpha (0.7f));
+        }
+    }
 }
 
 //==============================================================================
 StutterPopup::StutterPopup (VocalRiserAudioProcessor& p)
-    : timing (*p.apvts.getParameter ("stutRate"), "TIMING", { "1/4", "1/8", "1/16", "1/32" })
+    : timing (*p.apvts.getParameter ("stutRate"), { "1/4", "1/8", "1/16", "1/32" }, SegmentSelector::plain)
 {
+    timing.setTooltip ("Ogni quanto cade il colpo. Nell'ultimo quarto del riser raddoppia");
     addAndMakeVisible (timing);
 
-    depth.setSliderStyle (juce::Slider::LinearHorizontal);
-    depth.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    depth.setSliderStyle (Slider::LinearHorizontal);
+    depth.setTextBoxStyle (Slider::NoTextBox, false, 0, 0);
     depth.setDoubleClickReturnValue (true, 0.5);
+    depth.setTooltip ("Quanto scende il volume tra un colpo e l'altro (100 % = silenzio)");
     depth.onValueChange = [this] { repaint(); };
     addAndMakeVisible (depth);
-    depthAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.apvts, "stutDepth", depth);
+    depthAtt = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (p.apvts, "stutDepth", depth);
 
     pingPong.setClickingTogglesState (true);
     pingPong.getProperties().set ("style", "check");
+    pingPong.setMouseCursor (MouseCursor::PointingHandCursor);
+    pingPong.setTooltip ("Un colpo a sinistra, uno a destra");
     addAndMakeVisible (pingPong);
-    ppAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "pingPong", pingPong);
+    ppAtt = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "pingPong", pingPong);
 
     setSize (width, height);
 }
 
-void StutterPopup::paint (juce::Graphics& g)
+void StutterPopup::paint (Graphics& g)
 {
-    // bigliettino con la punta in basso verso STUTTER
-    const auto box = getLocalBounds().toFloat().reduced (3.0f).withTrimmedBottom ((float) arrowH).withTrimmedRight (2.0f);
-    juce::Path p;
-    p.addRoundedRectangle (box, 7.0f);
-    juce::Path tip;
-    tip.addTriangle (arrowX - 9.0f, box.getBottom() - 1.0f, arrowX + 9.0f, box.getBottom() - 1.0f, arrowX, box.getBottom() + (float) arrowH);
-    juce::Path all;
-    all.addPath (p);
-    const auto w = wobble (p, 0.7f, 71);
-    g.setColour (Ink::ink.withAlpha (0.25f));
-    g.fillPath (w, juce::AffineTransform::translation (2.0f, 3.0f));
-    g.setColour (Ink::cream);
-    g.fillPath (w);
-    g.fillPath (tip);
-    sketch (g, p, 71, 2.0f);
-    juce::Path tipLines;
-    tipLines.startNewSubPath (arrowX - 9.0f, box.getBottom());
-    tipLines.lineTo (arrowX, box.getBottom() + (float) arrowH - 1.0f);
-    tipLines.lineTo (arrowX + 9.0f, box.getBottom());
-    g.setColour (Ink::cream);
-    g.fillRect (arrowX - 8.0f, box.getBottom() - 3.0f, 16.0f, 4.0f);
-    sketch (g, tipLines, 72, 2.0f, Ink::ink, false);
+    const auto box = getLocalBounds().toFloat().reduced (3.0f).withTrimmedBottom ((float) arrowH);
+    Path p;                                             // un solo contorno, punta compresa
+    const float cr = 9.0f, b = box.getBottom();
+    p.startNewSubPath (box.getX() + cr, box.getY());
+    p.lineTo (box.getRight() - cr, box.getY());      p.quadraticTo (box.getRight(), box.getY(), box.getRight(), box.getY() + cr);
+    p.lineTo (box.getRight(), b - cr);               p.quadraticTo (box.getRight(), b, box.getRight() - cr, b);
+    p.lineTo (arrowX + 9.0f, b); p.lineTo (arrowX, b + (float) arrowH); p.lineTo (arrowX - 9.0f, b);
+    p.lineTo (box.getX() + cr, b);                   p.quadraticTo (box.getX(), b, box.getX(), b - cr);
+    p.lineTo (box.getX(), box.getY() + cr);          p.quadraticTo (box.getX(), box.getY(), box.getX() + cr, box.getY());
+    p.closeSubPath();
+    g.setColour (Ink::ink.withAlpha (0.3f)); g.fillPath (p, AffineTransform::translation (2.0f, 3.0f));
+    g.setColour (Ink::paper);                g.fillPath (p);
+    g.setColour (Ink::ink);                  g.strokePath (p, pen (2.3f));
 
-    g.setFont (handFont (16.0f));
     const auto d = depth.getBounds().toFloat();
-    handText (g, juce::CharPointer_UTF8 ("QUANTIT\xc3\x80"), { d.getX() + 4.0f, d.getY() - 17.0f, 90.0f, 16.0f }, juce::Justification::centredLeft, Ink::ink.withAlpha (0.75f));
-    handText (g, juce::String (juce::roundToInt (depth.getValue() * 100.0)) + " %",
-              { d.getRight() - 54.0f, d.getY() - 17.0f, 50.0f, 16.0f }, juce::Justification::centredRight);
+    const auto line = Rectangle<float> (d.getX() + 2.0f, d.getY() - 18.0f, d.getWidth() - 4.0f, 18.0f);
+    g.setFont (sign (13.5f));
+    text (g, CharPointer_UTF8 ("Quantit\xc3\xa0"), line, Justification::centredLeft);
+    text (g, String (roundToInt (depth.getValue() * 100.0)) + "%", line, Justification::centredRight);
 }
 
 void StutterPopup::resized()
 {
-    auto r = getLocalBounds().withTrimmedBottom (arrowH).reduced (10, 7);
-    timing.setBounds (r.removeFromTop (40).withSizeKeepingCentre (140, 40));
-    r.removeFromTop (17);
-    depth.setBounds (r.removeFromTop (20));
-    pingPong.setBounds (r.withSizeKeepingCentre (126, 28));
+    auto r = getLocalBounds().withTrimmedBottom (arrowH).reduced (12, 9);
+    timing.setBounds (r.removeFromTop (38));
+    r.removeFromTop (20);
+    depth.setBounds (r.removeFromTop (22));
+    r.removeFromTop (4);
+    pingPong.setBounds (r.removeFromTop (26));
 }
 
 //==============================================================================
-// Prepara (una volta per ogni nuovo riser o dimensione) le immagini della forma d'onda
+Path RiserWaveView::mouth (Rectangle<float> r)
+{
+    // arco ribassato, con la soglia dritta
+    Path p;
+    const float spring = r.getY() + r.getHeight() * 0.36f;
+    p.startNewSubPath (r.getX(), r.getBottom());
+    p.lineTo (r.getX(), spring);
+    p.cubicTo (r.getX() + r.getWidth() * 0.02f, r.getY() + r.getHeight() * 0.06f, r.getX() + r.getWidth() * 0.22f, r.getY(), r.getCentreX(), r.getY());
+    p.cubicTo (r.getRight() - r.getWidth() * 0.22f, r.getY(), r.getRight() - r.getWidth() * 0.02f, r.getY() + r.getHeight() * 0.06f, r.getRight(), spring);
+    p.lineTo (r.getRight(), r.getBottom());
+    p.closeSubPath();
+    return p;
+}
+
 void RiserWaveView::rebuildLayers (float scale)
 {
     layerScale = scale;
     layerGen   = proc.getRenderGeneration();
-    layerSize  = getLocalBounds().getBottomRight();
-    peaks      = proc.getPeaks();
+    const int pw = jmax (1, roundToInt ((float) getWidth() * scale)), ph = jmax (1, roundToInt ((float) getHeight() * scale));
+    for (auto* img : { &fireImg, &emberImg }) *img = Image (Image::ARGB, pw, ph, true);
 
-    const int pw = juce::jmax (1, juce::roundToInt ((float) getWidth()  * scale));
-    const int ph = juce::jmax (1, juce::roundToInt ((float) getHeight() * scale));
-    for (auto* img : { &normalImg, &dimImg, &litImg, &hotImg })
-        *img = juce::Image (juce::Image::ARGB, pw, ph, true);
-
+    const auto peaks = proc.getPeaks();
     if (peaks == nullptr || peaks->empty()) return;
 
-    auto inner = getLocalBounds().toFloat().reduced ((float) getWidth() * 0.015f, (float) getHeight() * 0.08f);
-    const float mid  = inner.getCentreY();
-    const int   bars = juce::jmax (24, (int) (inner.getWidth() / 4.0f));
-    float peakMax = 0.0f;
-    for (auto v : *peaks) peakMax = juce::jmax (peakMax, v);
-    const float norm = peakMax > 1.0e-6f ? 0.92f / peakMax : 1.0f;   // la barra piu alta riempie quasi tutto il riquadro
-    const float bw   = inner.getWidth() / (float) bars;
-    const float half = inner.getHeight() * 0.5f;
-    const int   nb   = (int) peaks->size();
-
-    // barrette "a pennarello": leggermente storte, come disegnate a mano
-    juce::Path w;
-    juce::Random rng (3);
-    for (int i = 0; i < bars; ++i)
+    // le fiamme riempiono sempre la bocca: la piu alta arriva quasi in cima, qualunque sia il livello
+    auto r = getLocalBounds().toFloat().reduced (10.0f, 0.0f).withTrimmedBottom (4.0f);
+    float mx = 1.0e-6f;
+    for (auto v : *peaks) mx = jmax (mx, v);
+    const int tongues = 31, nb = (int) peaks->size();
+    std::vector<float> h ((size_t) tongues);
+    for (int i = 0; i < tongues; ++i)
     {
-        const int k0 = i * nb / bars, k1 = juce::jmax (k0 + 1, (i + 1) * nb / bars);
         float m = 0.0f;
-        for (int k = k0; k < k1; ++k) m = juce::jmax (m, (*peaks)[(size_t) k]);
-        const float hh = juce::jmax (1.2f, m * norm * half);
-        const float xx = inner.getX() + ((float) i + 0.5f) * bw + (rng.nextFloat() - 0.5f) * 0.6f;
-        const float lean = (rng.nextFloat() - 0.5f) * 1.2f;
-        w.startNewSubPath (xx - lean, mid - hh);
-        w.lineTo (xx + lean, mid + hh);
+        for (int k = i * nb / tongues; k < jmax (i * nb / tongues + 1, (i + 1) * nb / tongues); ++k) m = jmax (m, (*peaks)[(size_t) k]);
+        h[(size_t) i] = 5.0f + std::pow (m / mx, 0.8f) * (r.getHeight() * 0.80f - 5.0f);
     }
-    const juce::PathStrokeType st (bw * 0.55f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
 
-    auto paintLayer = [&] (juce::Image& img, juce::Colour c)
+    auto paintFire = [&] (Image& img, std::array<Colour, 3> cols, Colour line)
     {
-        juce::Graphics lg (img);
-        lg.addTransform (juce::AffineTransform::scale (scale));
-        lg.setColour (c);
-        lg.strokePath (w, st);
+        Graphics lg (img);
+        lg.addTransform (AffineTransform::scale (scale));
+        lg.reduceClipRegion (mouth (getLocalBounds().toFloat()));
+        const float k[] = { 1.0f, 0.66f, 0.34f };
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto f = flames (h, r, k[i], 5 + i);
+            lg.setColour (cols[(size_t) i]); lg.fillPath (f);
+            if (i == 0) { lg.setColour (line); lg.strokePath (f, pen (1.8f)); }
+        }
     };
-    paintLayer (normalImg, Ink::wave.withAlpha (0.88f));
-    paintLayer (dimImg,    Ink::wave.withAlpha (0.28f));
-    paintLayer (litImg,    Ink::tomato);
-    paintLayer (hotImg,    Ink::tomato.darker (0.35f));
+    paintFire (fireImg,  { Ink::tomato, Ink::orange, Ink::mustard.brighter (0.25f) }, Colour (0xff7d1a0f));
+    paintFire (emberImg, { Colour (0xff5e2219), Colour (0xff7a3220), Colour (0xff94452a) }, Colour (0xff3b120e));
 }
 
-void RiserWaveView::paint (juce::Graphics& g)
+void RiserWaveView::paint (Graphics& g)
 {
-    auto r = getLocalBounds().toFloat();
-    auto inner = r.reduced ((float) getWidth() * 0.015f, (float) getHeight() * 0.08f);
-    const float mid = inner.getCentreY();
-
+    const auto r = getLocalBounds().toFloat();
     if (! proc.hasRender())
     {
-        // tagliere vuoto: una linea tratteggiata a matita
-        g.setColour (Ink::wave.withAlpha (0.35f));
-        for (float xx = inner.getX(); xx < inner.getRight(); xx += 7.0f)
-            g.fillRoundedRectangle (xx, mid - 0.8f, 4.0f, 1.6f, 0.8f);
+        // forno in attesa: brace che pulsa mentre il plugin ascolta
+        g.reduceClipRegion (mouth (r));
+        Random rng (4);
+        g.setGradientFill (ColourGradient (Ink::orange.withAlpha (0.18f + 0.5f * glow), r.getCentreX(), r.getBottom(), Ink::orange.withAlpha (0.0f), r.getCentreX(), r.getY() + r.getHeight() * 0.25f, true));
+        g.fillRect (r);
+        for (int i = 0; i < 30; ++i)
+        {
+            const float x = r.getX() + 12.0f + (r.getWidth() - 24.0f) * ((float) i + 0.5f * rng.nextFloat()) / 30.0f, s = 9.0f + 7.0f * rng.nextFloat();
+            const auto coal = wobble (ellipse ({ x, r.getBottom() - 3.0f - 4.0f * rng.nextFloat() }, s, s * 0.6f), 1.2f, i, true, 4.0f);
+            g.setColour (Colour (0xff4a1d17).interpolatedWith (i % 3 == 0 ? Ink::orange : Ink::tomato, 0.35f * rng.nextFloat() + 0.65f * glow));
+            g.fillPath (coal);
+            g.setColour (Ink::ink); g.strokePath (coal, pen (1.5f));
+        }
         return;
     }
 
     const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
-    if (normalImg.isNull() || layerGen != proc.getRenderGeneration() || std::abs (layerScale - scale) > 0.01f
-         || layerSize != getLocalBounds().getBottomRight())
+    if (fireImg.isNull() || layerGen != proc.getRenderGeneration() || std::abs (layerScale - scale) > 0.01f)
         rebuildLayers (scale);
 
     g.setOpacity (1.0f);
     if (! proc.isPreviewPlaying())
     {
-        g.drawImage (normalImg, r);
+        g.drawImage (fireImg, r);
         return;
     }
-
-    const float px = inner.getX() + inner.getWidth() * proc.previewProgress.load();
-    g.setOpacity (1.0f);
-    g.drawImage (dimImg, r);
+    // in loop il fuoco si accende al passaggio della testina
+    const float px = 10.0f + (r.getWidth() - 20.0f) * proc.previewProgress.load();
+    g.drawImage (emberImg, r);
     {
-        juce::Graphics::ScopedSaveState ss (g);
-        g.reduceClipRegion (juce::Rectangle<float> (0.0f, 0.0f, px, r.getHeight()).toNearestInt());
-        g.drawImage (litImg, r);
+        Graphics::ScopedSaveState ss (g);
+        g.reduceClipRegion (r.withRight (px).getSmallestIntegerContainer());
+        g.drawImage (fireImg, r);
     }
-    {
-        juce::Graphics::ScopedSaveState ss (g);
-        g.reduceClipRegion (juce::Rectangle<float> (px - 14.0f, 0.0f, 14.0f, r.getHeight()).toNearestInt());
-        g.drawImage (hotImg, r);
-    }
-    // testina: un tratto d'inchiostro con un pomodorino in cima
-    juce::Path head;
-    head.startNewSubPath (px, inner.getY() - 4.0f);
-    head.lineTo (px + 0.5f, inner.getBottom() + 4.0f);
-    g.setColour (Ink::wave);
-    g.strokePath (head, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    g.setColour (Ink::tomato);
-    g.fillEllipse (px - 4.5f, inner.getY() - 9.0f, 9.0f, 9.0f);
-    g.setColour (Ink::ink);
-    g.drawEllipse (px - 4.5f, inner.getY() - 9.0f, 9.0f, 9.0f, 1.3f);
-    g.setColour (Ink::basil);
-    g.fillEllipse (px - 1.5f, inner.getY() - 11.0f, 3.0f, 3.0f);
+    Graphics::ScopedSaveState ss (g);
+    g.reduceClipRegion (mouth (r));
+    g.setGradientFill (ColourGradient (Ink::mustard.withAlpha (0.55f), px, 0.0f, Ink::mustard.withAlpha (0.0f), px - 34.0f, 0.0f, false));
+    g.fillRect (Rectangle<float> (px - 34.0f, 0.0f, 34.0f, r.getHeight()));
+    g.setColour (Ink::cream);
+    g.fillRoundedRectangle (px - 1.3f, 0.0f, 2.6f, r.getHeight(), 1.3f);
 }
 
-void RiserWaveView::mouseDrag (const juce::MouseEvent& e)
+void RiserWaveView::mouseMove (const MouseEvent&)
 {
-    if (dragStarted || e.getDistanceFromDragStart() < 6 || ! proc.hasRender())
-        return;
+    setMouseCursor (proc.hasRender() ? MouseCursor::DraggingHandCursor : MouseCursor::NormalCursor);
+}
 
+void RiserWaveView::mouseDrag (const MouseEvent& e)
+{
+    if (dragStarted || e.getDistanceFromDragStart() < 6 || ! proc.hasRender()) return;
     dragStarted = true;
     const auto file = proc.writeRiserFile();
     if (file.existsAsFile())
-        juce::DragAndDropContainer::performExternalDragDropOfFiles ({ file.getFullPathName() }, false, this);
-}
-
-//==============================================================================
-ArrowSelector::ArrowSelector (juce::RangedAudioParameter& param, const juce::String& t, juce::StringArray v)
-    : title (t), values (std::move (v)),
-      attachment (param, [this] (float value) { index = juce::jlimit (0, values.size() - 1, juce::roundToInt (value)); repaint(); })
-{
-    setMouseCursor (juce::MouseCursor::PointingHandCursor);
-    attachment.sendInitialUpdate();
-}
-
-void ArrowSelector::step (int delta)
-{
-    const int n = values.size();
-    index = (index + delta + n) % n;
-    attachment.setValueAsCompleteGesture ((float) index);
-    repaint();
-}
-
-void ArrowSelector::mouseDown (const juce::MouseEvent& e)
-{
-    if (! isEnabled()) return;
-    step (e.x < getWidth() / 2 ? -1 : 1);
-}
-
-void ArrowSelector::paint (juce::Graphics& g)
-{
-    auto r = getLocalBounds().toFloat();
-    g.setFont (handFont (15.0f, 0.08f));
-    handText (g, title, r.removeFromTop (15.0f), juce::Justification::centred, Ink::ink.withAlpha (0.7f));
-
-    // targhetta col valore e le due frecce
-    auto plate = r.reduced (2.0f, 2.0f);
-    sketchBox (g, plate, 6.0f, Ink::cream, title.hashCode() & 63, 1.8f, 2.5f);
-    g.setFont (handFont (19.0f, 0.06f));
-    handText (g, values[index], plate.translated (0.0f, -0.5f), juce::Justification::centred);
-    drawIcon (g, "chevronLeft",  { plate.getX() + 8.0f, plate.getCentreY() - 6.0f, 9.0f, 12.0f }, Ink::ink.withAlpha (0.65f));
-    drawIcon (g, "chevronRight", { plate.getRight() - 17.0f, plate.getCentreY() - 6.0f, 9.0f, 12.0f }, Ink::ink.withAlpha (0.65f));
+        DragAndDropContainer::performExternalDragDropOfFiles ({ file.getFullPathName() }, false, this);
 }
 
 //==============================================================================
 VocalRiserAudioProcessorEditor::VocalRiserAudioProcessorEditor (VocalRiserAudioProcessor& p)
     : AudioProcessorEditor (&p), proc (p), wave (p),
-      lengthSel (*p.apvts.getParameter ("length"), "DURATA", { "1/4 BAR", "1/2 BAR", "1 BAR", "2 BAR" }),
+      lengthSel (*p.apvts.getParameter ("length"), { "1/4", "1/2", "1", "2" }, SegmentSelector::pies),
       stutPopup (p)
 {
-    applyTheme (riserThemeId);
     setLookAndFeel (&lnf);
     auto& apvts = proc.apvts;
 
     addAndMakeVisible (wave);
-    wave.setTooltip ("Trascina il riser sulla traccia");
+    wave.setTooltip ("Trascina le fiamme sulla traccia: il riser finisce dove attacca la voce");
+
+    // La pizza (intensita): prima degli altri controlli, cosi sta sotto
+    amountKnob.setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
+    amountKnob.setTextBoxStyle (Slider::NoTextBox, false, 0, 0);
+    amountKnob.setDoubleClickReturnValue (true, 0.6);
+    amountKnob.setMouseCursor (MouseCursor::PointingHandCursor);
+    addAndMakeVisible (amountKnob);
+    amountAtt = std::make_unique<SliderAtt> (apvts, "amount", amountKnob);
+    amountKnob.onValueChange = [this] { repaint (intensityArea.toFloat().transformedBy (AffineTransform::scale (uiScale)).getSmallestIntegerContainer().expanded (2)); };
 
     captureBtn.getProperties().set ("icon", "rec");
+    captureBtn.setTooltip ("Premi CATTURA, poi play: il plugin ascolta la prossima frase");
+    captureBtn.onClick = [this]
+    {
+        if (proc.getCaptureState() == VocalRiserAudioProcessor::stateIdle) proc.armCapture();
+        else                                                               proc.cancelCapture();
+    };
+
     loopBtn.getProperties().set ("icon", "loop");
     loopBtn.getProperties().set ("style", "loop");
-    saveBtn.getProperties().set ("icon", "save");
-    resetBtn.getProperties().set ("icon", "reset");
-    for (auto* b : { &saveBtn, &resetBtn, &captureBtn, &loopBtn }) b->getProperties().set ("size", 17.0f);
-
-    captureBtn.setTooltip ("Premi CATTURA, poi play: il plugin ascolta la prossima frase");
-    captureBtn.onClick = [this] { proc.armCapture(); };
-
     loopBtn.setTooltip ("Con la DAW ferma suona il riser in loop");
     loopBtn.setClickingTogglesState (true);
-    loopBtn.setToggleState (proc.getPreviewLoop(), juce::dontSendNotification);
+    loopBtn.setToggleState (proc.getPreviewLoop(), dontSendNotification);
     loopBtn.onClick = [this] { proc.setPreviewLoop (loopBtn.getToggleState()); };
 
+    saveBtn.getProperties().set ("icon", "save");
     saveBtn.setTooltip ("Salva il WAV e apri la cartella");
     saveBtn.onClick = [this]
     {
@@ -841,289 +901,272 @@ VocalRiserAudioProcessorEditor::VocalRiserAudioProcessorEditor (VocalRiserAudioP
         if (f.existsAsFile()) f.revealToUser();
     };
 
+    resetBtn.getProperties().set ("icon", "reset");
     resetBtn.setTooltip ("Cancella la frase catturata (i controlli restano come sono)");
-    resetBtn.onClick = [this]
-    {
-        proc.clearCapture();      // via l'audio catturato; i controlli restano come sono
-        wave.repaint();
-    };
+    resetBtn.onClick = [this] { proc.clearCapture(); wave.repaint(); };
 
+    for (auto* b : { &saveBtn, &resetBtn }) b->getProperties().set ("size", 14.0f);
     for (auto* b : { &captureBtn, &loopBtn, &saveBtn, &resetBtn })
+    {
+        b->setMouseCursor (MouseCursor::PointingHandCursor);
         addAndMakeVisible (*b);
+    }
 
-    // La pizza (intensita)
-    amountKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    amountKnob.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    amountKnob.setDoubleClickReturnValue (true, 0.6);
-    amountKnob.setMouseCursor (juce::MouseCursor::PointingHandCursor);
-    addAndMakeVisible (amountKnob);
-    amountAtt = std::make_unique<SliderAtt> (apvts, "amount", amountKnob);
-    amountKnob.onValueChange = [this] { repaint (intensityArea.toFloat().transformedBy (juce::AffineTransform::scale (uiScale)).getSmallestIntegerContainer().expanded (2)); };
-
+    lengthSel.setTooltip ("Durata del riser, in battute");
     addAndMakeVisible (lengthSel);
 
+    stereoBtn.getProperties().set ("style", "eggs");
     stereoBtn.setClickingTogglesState (true);
-    stereoBtn.setTooltip ("Allarga una voce mono in stereo");
+    stereoBtn.setMouseCursor (MouseCursor::PointingHandCursor);
+    stereoBtn.setTooltip ("Un uovo = mono, due uova = stereo");
     addAndMakeVisible (stereoBtn);
     buttonAtts.push_back (std::make_unique<ButtonAtt> (apvts, "stereoOn", stereoBtn));
 
-    // Effetti: spia + scritta, in fila
     const char* fxNames[] = { "FILTRO", "STUTTER", "PHONE" };
     const char* fxIds[]   = { "filterOn", "stutOn", "phoneOn" };
+    const char* fxTips[]  = { "Il suono si apre fino alla voce", "Taglia il riser a tempo", "Voce al telefono" };
     for (int i = 0; i < 3; ++i)
     {
         auto& b = fxBtns[(size_t) i];
         b.setButtonText (fxNames[i]);
-        b.getProperties().set ("style", "row");
+        b.setTooltip (fxTips[i]);
+        b.getProperties().set ("style", "fx");
+        b.getProperties().set ("index", i);
         b.setClickingTogglesState (true);
-        b.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        b.setMouseCursor (MouseCursor::PointingHandCursor);
         addAndMakeVisible (b);
         buttonAtts.push_back (std::make_unique<ButtonAtt> (apvts, fxIds[i], b));
     }
     // accendendo lo STUTTER si apre anche il suo menu
     fxBtns[1].onClick = [this] { showStutterMenu (fxBtns[1].getToggleState()); };
 
-    // Freccia accanto a STUTTER: apre il menu con TIMING, QUANTITA e PING PONG
-    stutMenuBtn.getProperties().set ("icon", "chevron");
     stutMenuBtn.getProperties().set ("style", "icon");
     stutMenuBtn.setTooltip ("Opzioni dello stutter");
+    stutMenuBtn.setMouseCursor (MouseCursor::PointingHandCursor);
     stutMenuBtn.onClick = [this] { showStutterMenu (! stutPopup.isVisible()); };
     addAndMakeVisible (stutMenuBtn);
     addChildComponent (stutPopup);
     addMouseListener (this, true);          // per chiudere il menu con un clic fuori
 
-    setSize (juce::roundToInt (logicalW * uiScale), juce::roundToInt (logicalH * uiScale));
+    setSize (roundToInt (logicalW * uiScale), roundToInt (logicalH * uiScale));
+    proc.setEditorOpen (true);
     timerCallback();
     startTimerHz (30);
 }
 
 VocalRiserAudioProcessorEditor::~VocalRiserAudioProcessorEditor()
 {
-    removeMouseListener (this);
     stopTimer();
+    proc.setEditorOpen (false);
+    removeMouseListener (this);
     setLookAndFeel (nullptr);
 }
 
 //==============================================================================
-void VocalRiserAudioProcessorEditor::paint (juce::Graphics& g)
+void VocalRiserAudioProcessorEditor::paint (Graphics& g)
 {
     // Sfondo statico: disegnato una volta e riusato
     const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
-    if (bgCache.isNull() || std::abs (bgScale - scale) > 0.01f
-         || bgCache.getWidth() != juce::roundToInt ((float) getWidth() * scale))
+    if (bgCache.isNull() || std::abs (bgScale - scale) > 0.01f)
     {
         bgScale = scale;
-        bgCache = juce::Image (juce::Image::ARGB, juce::jmax (1, juce::roundToInt ((float) getWidth() * scale)),
-                               juce::jmax (1, juce::roundToInt ((float) getHeight() * scale)), true);
-        juce::Graphics bg (bgCache);
-        bg.addTransform (juce::AffineTransform::scale (scale * uiScale));
+        bgCache = Image (Image::RGB, jmax (1, roundToInt ((float) getWidth() * scale)), jmax (1, roundToInt ((float) getHeight() * scale)), true);
+        Graphics bg (bgCache);
+        bg.addTransform (AffineTransform::scale (scale * uiScale));
         paintStatic (bg);
     }
     g.setOpacity (1.0f);
     g.drawImage (bgCache, getLocalBounds().toFloat());
-    g.addTransform (juce::AffineTransform::scale (uiScale));   // da qui in coordinate logiche
+    g.addTransform (AffineTransform::scale (uiScale));
 
-    // percentuale sotto la pizza
-    g.setFont (handFont (26.0f, 0.04f));
-    handText (g, juce::String (juce::roundToInt (amountKnob.getValue() * 100.0)) + " %",
-              intensityArea.toFloat().withTrimmedTop (16.0f), juce::Justification::centred);
-
-    // titolo di IMMAGINE (cambia se la voce e gia stereo)
-    g.setFont (handFont (15.0f, 0.08f));
-    handText (g, proc.getSourceStereo() == 1 ? "VOCE STEREO" : "IMMAGINE", imageTitleArea.toFloat(),
-              juce::Justification::centred, Ink::ink.withAlpha (0.7f));
+    // percentuale marchiata a fuoco sul manico della pala
+    g.setFont (sign (21.0f));
+    text (g, String (roundToInt (amountKnob.getValue() * 100.0)) + "%", intensityArea.toFloat(), Justification::centred, Colour (0xff5a2c12));
 }
 
-// display con l'incavo per la pizza (stessa struttura dell'interfaccia originale)
-static juce::Path displayPath (juce::Rectangle<float> d, juce::Point<float> c, float notchR, float corner)
+void VocalRiserAudioProcessorEditor::paintStatic (Graphics& g)
 {
-    juce::Path p;
-    const float yb = d.getBottom();
-    const float dy = c.y - yb;
-    const float dx = std::sqrt (juce::jmax (0.0f, notchR * notchR - dy * dy));
-    const float a  = std::asin (juce::jlimit (-1.0f, 1.0f, dx / notchR));
-    p.startNewSubPath (d.getX() + corner, d.getY());
-    p.lineTo (d.getRight() - corner, d.getY());
-    p.quadraticTo (d.getRight(), d.getY(), d.getRight(), d.getY() + corner);
-    p.lineTo (d.getRight(), yb - corner);
-    p.quadraticTo (d.getRight(), yb, d.getRight() - corner, yb);
-    p.lineTo (c.x + dx, yb);
-    p.addCentredArc (c.x, c.y, notchR, notchR, 0.0f, a, -a, false);
-    p.lineTo (d.getX() + corner, yb);
-    p.quadraticTo (d.getX(), yb, d.getX(), yb - corner);
-    p.lineTo (d.getX(), d.getY() + corner);
-    p.quadraticTo (d.getX(), d.getY(), d.getX() + corner, d.getY());
-    p.closeSubPath();
-    return p;
-}
+    const float W = (float) logicalW, H = (float) logicalH;
+    const auto  m = wave.getBounds().toFloat();
+    const auto  kc = amountKnob.getBounds().toFloat().getCentre();
+    const float ledge = m.getBottom(), counter = 388.0f;
+    Random rng (21);
 
-void VocalRiserAudioProcessorEditor::paintStatic (juce::Graphics& g)
-{
-    using namespace juce;
-    const auto b = juce::Rectangle<float> (0.0f, 0.0f, (float) logicalW, (float) logicalH);
-    const auto kc = amountKnob.getBounds().toFloat().getCentre();
-    const float notchR = (float) amountKnob.getWidth() * 0.5f + 10.0f;
-    const auto disp = displayArea.toFloat();
-    const auto dPath = displayPath (disp, kc, notchR, 16.0f);
-    Random rng (11);
+    //---------------------------------------------------------------- muro di piastrelle
+    g.fillAll (Ink::teal.darker (0.5f));
+    const float tw = 38.0f, th = 19.0f;
+    for (int row = 0; (float) row * th < counter; ++row)
+        for (int col = -1; (float) col * tw < W; ++col)
+        {
+            const auto t = Rectangle<float> ((float) col * tw + (row & 1 ? tw * 0.5f : 0.0f), (float) row * th, tw, th).reduced (1.0f);
+            g.setColour (Ink::teal.interpolatedWith (rng.nextBool() ? Colour (0xff2f8a86) : Colour (0xff155457), 0.55f * rng.nextFloat()));
+            g.fillRoundedRectangle (t, 2.5f);
+            g.setColour (Colours::white.withAlpha (0.10f + 0.10f * rng.nextFloat()));
+            g.fillRoundedRectangle (t.getX() + 3.0f, t.getY() + 2.5f, t.getWidth() * (0.3f + 0.3f * rng.nextFloat()), 2.0f, 1.0f);
+        }
 
-    //------------------------------------------------------------------ fondo
-    if (riserThemeId == 2)
+    //---------------------------------------------------------------- insegna
+    chefHat (g, { 18.0f, 12.0f, 42.0f, 42.0f }, 4);
     {
-        // tovaglia a quadretti, con sopra il menu di carta
-        g.fillAll (Colour (0xfffaf3e2));
-        const float sq = 18.0f;
-        for (float yy = 0; yy < b.getHeight(); yy += sq)
-            for (float xx = 0; xx < b.getWidth(); xx += sq)
+        const auto f = sign (33.0f);
+        const auto r = Rectangle<float> (66.0f, 12.0f, 210.0f, 42.0f);
+        g.setFont (f);
+        for (int i = 4; i >= 1; --i) text (g, "Chef Riser", r.translated (0.75f * (float) i, 0.9f * (float) i), Justification::centredLeft, i > 2 ? Ink::ink : Ink::tomato);
+        text (g, "Chef Riser", r, Justification::centredLeft, Ink::cream);
+    }
+
+    //---------------------------------------------------------------- forno
+    // corpo intonacato
+    {
+        Path body;
+        const float x0 = 10.0f, x1 = W - 10.0f, top = m.getY() - 27.0f;
+        body.startNewSubPath (x0, counter + 6.0f);
+        body.lineTo (x0, m.getY() + 52.0f);
+        body.cubicTo (x0 + 4.0f, top + 8.0f, x0 + 90.0f, top, W * 0.5f, top);
+        body.cubicTo (x1 - 90.0f, top, x1 - 4.0f, top + 8.0f, x1, m.getY() + 52.0f);
+        body.lineTo (x1, counter + 6.0f);
+        body.closeSubPath();
+        shape (g, body, Ink::paper, 40, 2.8f, 0.0f);
+        Graphics::ScopedSaveState ss (g);
+        g.reduceClipRegion (body);
+        // intonaco: ombra in basso e qualche crepa
+        g.setGradientFill (ColourGradient (Colour (0x00b98a55), 0.0f, ledge, Colour (0x66b98a55), 0.0f, counter, false));
+        g.fillRect (0.0f, ledge, W, counter - ledge + 8.0f);
+        for (int i = 0; i < 130; ++i)
+        {
+            g.setColour (Ink::woodDark.withAlpha (0.10f + 0.18f * rng.nextFloat()));
+            const float s = 1.0f + 1.8f * rng.nextFloat();
+            g.fillEllipse (rng.nextFloat() * W, m.getY() - 24.0f + rng.nextFloat() * (counter - m.getY() + 20.0f), s, s);
+        }
+    }
+    // arco di mattoni
+    const auto mouthP = RiserWaveView::mouth (m);
+    {
+        const float len = [&] { Path arc; const auto r = m; arc = RiserWaveView::mouth (r); return arc.getLength(); }();
+        const float straight = m.getWidth();                       // la soglia non ha mattoni
+        const float arcLen = len - straight;
+        const int   n = 27;
+        const float depthB = 20.0f;
+        for (int i = 0; i < n; ++i)
+        {
+            const float d0 = arcLen * ((float) i + 0.04f) / (float) n, d1 = arcLen * ((float) i + 0.96f) / (float) n;
+            auto at = [&] (float d, float off)
             {
-                const int ix = (int) (xx / sq), iy = (int) (yy / sq);
-                const float alpha = ((ix & 1) ? 0.45f : 0.0f) + ((iy & 1) ? 0.45f : 0.0f);
-                if (alpha > 0.0f) { g.setColour (Ink::tomato.withAlpha (alpha)); g.fillRect (xx, yy, sq, sq); }
-            }
-        auto card = b.reduced (14.0f);
-        sketchBox (g, card, 12.0f, Ink::paper, 2, 2.4f, 5.0f);
+                const auto p = mouthP.getPointAlongPath (d), q = mouthP.getPointAlongPath (d + 0.8f);
+                auto t = q - p; const float l = jmax (0.001f, std::sqrt (t.x * t.x + t.y * t.y));
+                return p + Point<float> (t.y / l, -t.x / l) * off;
+            };
+            const float dep = depthB + (i == n / 2 ? 6.0f : 0.0f);   // chiave di volta
+            Path b;
+            b.startNewSubPath (at (d0, 1.0f)); b.lineTo (at ((d0 + d1) * 0.5f, 1.0f)); b.lineTo (at (d1, 1.0f));
+            b.lineTo (at (d1, dep)); b.lineTo (at ((d0 + d1) * 0.5f, dep + 0.6f)); b.lineTo (at (d0, dep)); b.closeSubPath();
+            const auto col = i == n / 2 ? Ink::mustard : Ink::brick.interpolatedWith (rng.nextBool() ? Colour (0xffe08a5c) : Colour (0xff9c3f2a), 0.6f * rng.nextFloat());
+            shape (g, b, col, 100 + i, 1.8f);
+        }
     }
-    else if (riserThemeId == 1)
+    // interno
+    g.setGradientFill (ColourGradient (Colour (0xff7a2414), m.getCentreX(), m.getBottom(), Ink::dark, m.getCentreX(), m.getY() + 20.0f, true));
+    g.fillPath (mouthP);
     {
-        // ardesia con aloni di gesso, cornice di legno
-        g.fillAll (Ink::woodDark);
-        auto slate = b.reduced (12.0f);
-        g.setColour (Ink::paper);
-        g.fillRoundedRectangle (slate, 8.0f);
-        for (int i = 0; i < 26; ++i)
-        {
-            const float x = slate.getX() + rng.nextFloat() * slate.getWidth(), y = slate.getY() + rng.nextFloat() * slate.getHeight();
-            const float r = 20.0f + 50.0f * rng.nextFloat();
-            g.setGradientFill (ColourGradient (Colours::white.withAlpha (0.035f), x, y, Colours::white.withAlpha (0.0f), x + r, y, true));
-            g.fillEllipse (x - r, y - r, r * 2, r * 2);
-        }
-        // venature della cornice
-        g.setColour (Colour (0xff8f6639).withAlpha (0.6f));
-        for (int i = 0; i < 40; ++i)
-        {
-            const float yy = rng.nextFloat() * b.getHeight();
-            g.drawHorizontalLine ((int) yy, 0.0f, 12.0f);
-            g.drawHorizontalLine ((int) yy, b.getRight() - 12.0f, b.getRight());
-            const float xx = rng.nextFloat() * b.getWidth();
-            g.drawVerticalLine ((int) xx, 0.0f, 12.0f);
-            g.drawVerticalLine ((int) xx, b.getBottom() - 12.0f, b.getBottom());
-        }
-        g.setColour (Colours::black.withAlpha (0.5f));
-        g.drawRoundedRectangle (slate, 8.0f, 2.0f);
+        Graphics::ScopedSaveState ss (g);
+        g.reduceClipRegion (mouthP);
+        g.setColour (Colours::black.withAlpha (0.35f));
+        g.strokePath (mouthP, pen (16.0f));
+        g.setColour (Ink::orange.withAlpha (0.10f));
+        for (int r = 0; r < 6; ++r)
+            for (int c = 0; c < 10; ++c)
+                g.drawRoundedRectangle (m.getX() + (float) c * 42.0f - (r & 1 ? 21.0f : 0.0f), m.getY() + (float) r * 30.0f, 42.0f, 30.0f, 3.0f, 1.2f);
     }
-    else
+    outline (g, mouthP, 41, 2.6f);
+    // soglia di pietra
+    shape (g, roundRect ({ 4.0f, ledge - 1.0f, W - 8.0f, 15.0f }, 5.0f), Ink::stone, 42, 2.4f, 3.0f);
+
+    //---------------------------------------------------------------- banco di legno
     {
-        // pagina del quaderno di ricette: righe azzurre e margine rosso
-        g.fillAll (Ink::paper);
-        g.setColour (Colour (0xff9cc3d9).withAlpha (0.45f));
-        for (float yy = 70.0f; yy < b.getHeight() - 10.0f; yy += 22.0f)
-            g.drawHorizontalLine ((int) yy, 10.0f, b.getRight() - 10.0f);
-        g.setColour (Ink::tomato.withAlpha (0.45f));
-        g.drawVerticalLine (30, 8.0f, b.getBottom() - 8.0f);
-        g.drawVerticalLine (33, 8.0f, b.getBottom() - 8.0f);
-        for (int i = 0; i < 300; ++i)
+        const auto r = Rectangle<float> (0.0f, counter, W, H - counter);
+        g.setColour (Colour (0xfff0c58b)); g.fillRect (r);
+        for (int k = 0; k < 6; ++k)
         {
-            g.setColour (Ink::ink.withAlpha (0.03f + 0.04f * rng.nextFloat()));
-            const float s = 0.8f + 1.2f * rng.nextFloat();
-            g.fillEllipse (rng.nextFloat() * b.getWidth(), rng.nextFloat() * b.getHeight(), s, s);
-        }
-        Path frame; frame.addRoundedRectangle (b.reduced (5.0f), 10.0f);
-        sketch (g, frame, 1, 2.6f);
-    }
-
-    //------------------------------------------------------------------ intestazione
-    const float hx = riserThemeId == 0 ? 42.0f : 30.0f;
-    chefHat (g, { hx, 22.0f, 30.0f, 30.0f }, 4);
-    g.setFont (titleFont (31.0f));
-    handText (g, "Chef Riser", { hx + 36.0f, 18.0f, 180.0f, 38.0f }, Justification::centredLeft);
-
-    //------------------------------------------------------------------ display
-    {
-        g.setColour (Colours::black.withAlpha (0.25f));
-        g.fillPath (wobble (dPath, 0.8f, 50), AffineTransform::translation (3.0f, 4.0f));
-
-        if (riserThemeId == 1)
-        {
-            // riquadro di ardesia piu scura con cornicetta di gesso
-            g.setColour (Ink::paper.darker (0.35f));
-            g.fillPath (wobble (dPath, 0.8f, 50));
-        }
-        else if (riserThemeId == 2)
-        {
-            // il forno: smalto blu con un po' di farina
-            g.setColour (Ink::navy);
-            g.fillPath (wobble (dPath, 0.8f, 50));
-            Graphics::ScopedSaveState ss (g);
-            g.reduceClipRegion (dPath);
-            Random fl (5);
-            for (int i = 0; i < 110; ++i)
+            const float y = counter + 12.0f + 46.0f * (float) k;
+            g.setColour (Ink::wood.withAlpha (k & 1 ? 0.35f : 0.12f)); g.fillRect (0.0f, y, W, 46.0f);
+            for (int v = 0; v < 5; ++v)
             {
-                const float px = disp.getX() + fl.nextFloat() * disp.getWidth(), py = disp.getY() + fl.nextFloat() * disp.getHeight();
-                const float s = 1.0f + 2.4f * fl.nextFloat();
-                g.setColour (Colour (0xfffbf5e6).withAlpha (0.15f + 0.4f * fl.nextFloat()));
-                Path q; q.addRectangle (-s * 0.5f, -s * 0.5f, s, s);
-                g.fillPath (q, AffineTransform::rotation (fl.nextFloat() * 3.0f).translated (px, py));
+                const float yy = y + 5.0f + 8.5f * (float) v, a = rng.nextFloat() * W;
+                Path vein; vein.startNewSubPath (0.0f, yy);
+                vein.cubicTo (a * 0.6f, yy - 5.0f + 8.0f * rng.nextFloat(), a, yy - 3.0f + 7.0f * rng.nextFloat(), W, yy + 3.0f * rng.nextFloat());
+                g.setColour (Ink::woodDark.withAlpha (0.20f)); g.strokePath (vein, pen (1.1f));
             }
+            g.setColour (Ink::woodDark.withAlpha (0.7f)); g.fillRect (0.0f, y - 0.8f, W, 1.6f);
         }
-        else
+        g.setColour (Ink::wood); g.fillRect (0.0f, counter, W, 12.0f);
+        g.setColour (Ink::ink);  g.fillRect (0.0f, counter - 1.2f, W, 2.6f); g.fillRect (0.0f, counter + 11.0f, W, 2.0f);
+        // farina
+        for (int i = 0; i < 150; ++i)
         {
-            // tagliere di legno
-            g.setGradientFill (ColourGradient (Ink::wood.brighter (0.12f), disp.getX(), disp.getY(), Ink::wood, disp.getX(), disp.getBottom(), false));
-            g.fillPath (wobble (dPath, 0.8f, 50));
-            Graphics::ScopedSaveState ss (g);
-            g.reduceClipRegion (dPath);
-            Random wv (9);
-            for (int i = 0; i < 10; ++i)
-            {
-                const float yy = disp.getY() + 12.0f + (disp.getHeight() - 24.0f) * (float) i / 9.0f + (wv.nextFloat() - 0.5f) * 6.0f;
-                Path vein;
-                vein.startNewSubPath (disp.getX() + 10.0f + wv.nextFloat() * 20.0f, yy);
-                vein.cubicTo (disp.getX() + disp.getWidth() * 0.35f, yy - 4.0f + wv.nextFloat() * 8.0f,
-                              disp.getX() + disp.getWidth() * 0.65f, yy - 4.0f + wv.nextFloat() * 8.0f,
-                              disp.getRight() - 10.0f - wv.nextFloat() * 20.0f, yy);
-                g.setColour (Ink::woodDark.withAlpha (0.35f));
-                g.strokePath (vein, PathStrokeType (1.0f));
-            }
+            const float a = rng.nextFloat() * twoPi, d = 60.0f + 80.0f * rng.nextFloat() * rng.nextFloat();
+            const auto q = Point<float> (kc.x, counter + 60.0f).getPointOnCircumference (d * 1.6f, d * 0.7f, a);
+            if (q.y < counter + 16.0f) continue;
+            const float s = 1.0f + 2.2f * rng.nextFloat();
+            g.setColour (Colours::white.withAlpha (0.55f)); g.fillEllipse (q.x, q.y, s, s);
         }
-        sketch (g, dPath, 50, 2.5f);
     }
 
-    //------------------------------------------------------------------ sotto la pizza
-    g.setFont (handFont (16.0f, 0.1f));
-    handText (g, juce::CharPointer_UTF8 ("INTENSIT\xc3\x80"), intensityArea.toFloat().withHeight (16.0f),
-              Justification::centred, Ink::ink.withAlpha (0.7f));
-
-    // separatore sopra gli effetti
+    //---------------------------------------------------------------- pala da pizza
     {
-        const float yy = (float) fxBtns[0].getY() - 8.0f;
-        Path sep; sep.startNewSubPath (40.0f, yy); sep.lineTo (b.getRight() - 40.0f, yy);
-        sketch (g, sep, 61, 1.6f, Ink::ink.withAlpha (0.5f), false);
+        const float R = (float) amountKnob.getWidth() * 0.5f - 27.0f + 7.0f;
+        Path pala;
+        pala.addEllipse (kc.x - R, kc.y - R, R * 2, R * 2);
+        Path man;
+        man.startNewSubPath (kc.x - 34.0f, kc.y + R * 0.80f);
+        man.cubicTo (kc.x - 24.0f, kc.y + R + 14.0f, kc.x - 27.0f, kc.y + R + 14.0f, kc.x - 27.0f, kc.y + R + 24.0f);
+        man.lineTo (kc.x - 25.0f, (float) intensityArea.getBottom());
+        man.quadraticTo (kc.x, (float) intensityArea.getBottom() + 14.0f, kc.x + 25.0f, (float) intensityArea.getBottom());
+        man.lineTo (kc.x + 27.0f, kc.y + R + 24.0f);
+        man.cubicTo (kc.x + 27.0f, kc.y + R + 14.0f, kc.x + 24.0f, kc.y + R + 14.0f, kc.x + 34.0f, kc.y + R * 0.80f);
+        man.closeSubPath();
+        for (auto* p : { &man, &pala }) { g.setColour (Ink::ink); g.fillPath (*p, AffineTransform::translation (3.0f, 5.0f)); }
+        shape (g, man, Ink::wood, 45, 2.5f);
+        shape (g, pala, Ink::wood, 46, 2.5f);
+        g.setColour (Ink::wood); g.fillRect (kc.x - 27.0f, kc.y + R * 0.80f, 54.0f, R * 0.24f);
+        g.setColour (Ink::woodDark.withAlpha (0.5f));
+        for (int i = -2; i <= 2; ++i)
+        {
+            Path v; v.startNewSubPath (kc.x + 9.0f * (float) i, kc.y + R + 10.0f); v.lineTo (kc.x + 9.0f * (float) i + 1.5f, (float) intensityArea.getY() - 2.0f);
+            g.strokePath (v, pen (1.1f));
+        }
     }
 
-    //------------------------------------------------------------------ firma
-    // in una targhetta centrata tra gli effetti e il bordo in basso
+    //---------------------------------------------------------------- cartellini
+    auto label = [&] (const String& t, Rectangle<int> over)
     {
-        g.setFont (handFont (17.0f, 0.14f));
-        const float tw = GlyphArrangement::getStringWidth (g.getCurrentFont(), "CHEF CATTA");
-        g.setFont (handFont (17.0f, 0.04f));
-        const float dw = GlyphArrangement::getStringWidth (g.getCurrentFont(), "dsp");
-        const float hatW = 24.0f, gap1 = 8.0f, gap2 = 6.0f, padX = 16.0f;
-        const float total = hatW + gap1 + tw + gap2 + dw;
-        const float areaTop = (float) fxBtns[0].getBottom() + 6.0f;
-        const float areaBot = b.getBottom() - (riserThemeId == 0 ? 8.0f : 16.0f);
-        const float plateH = 36.0f;
-        auto plate = Rectangle<float> (b.getCentreX() - total * 0.5f - padX, (areaTop + areaBot - plateH) * 0.5f,
-                                       total + padX * 2.0f, plateH);
-        sketchBox (g, plate, 9.0f, Ink::cream, 77, 1.8f, 2.5f);
-        float x = plate.getX() + padX;
-        const float y = plate.getCentreY() - 12.0f;
-        chefHat (g, { x, y - 1.0f, hatW, hatW }, 8);
-        x += hatW + gap1;
-        g.setFont (handFont (17.0f, 0.14f));
-        handText (g, "CHEF CATTA", { x, y, tw + 4.0f, 24.0f }, Justification::centredLeft);
-        x += tw + gap2;
-        g.setFont (handFont (17.0f, 0.04f));
-        handText (g, "dsp", { x, y, dw + 4.0f, 24.0f }, Justification::centredLeft, Ink::ink.withAlpha (0.6f));
+        g.setFont (sign (13.5f, 0.03f));
+        text (g, t, over.toFloat().withHeight (16.0f).translated (0.0f, -15.0f), Justification::centred, Ink::ink);
+    };
+    label ("DURATA", lengthSel.getBounds());
+    label ("IMMAGINE", stereoBtn.getBounds());
+
+    //---------------------------------------------------------------- firma, su un cartiglio di pomodoro
+    {
+        const auto f = sign (15.5f, 0.05f);
+        const float tw2 = widthOf (f, "CHEF CATTA"), total = 24.0f + 7.0f + tw2 + 6.0f + 22.0f;
+        const auto pl = Rectangle<float> (W * 0.5f - total * 0.5f - 16.0f, H - 41.0f, total + 32.0f, 30.0f);
+        Path rib;                                       // code del nastro
+        for (int s = -1; s <= 1; s += 2)
+        {
+            const float e = s < 0 ? pl.getX() : pl.getRight(), d = (float) s;
+            rib.startNewSubPath (e - d * 6.0f, pl.getY() + 6.0f); rib.lineTo (e + d * 20.0f, pl.getY() + 6.0f); rib.lineTo (e + d * 12.0f, pl.getCentreY() + 6.0f);
+            rib.lineTo (e + d * 20.0f, pl.getBottom() + 5.0f); rib.lineTo (e - d * 6.0f, pl.getBottom() + 5.0f); rib.closeSubPath();
+        }
+        g.setColour (Ink::tomato.darker (0.5f)); g.fillPath (rib);
+        g.setColour (Ink::ink); g.strokePath (rib, pen (2.0f));
+        shape (g, roundRect (pl, 4.0f), Ink::tomato, 77, 2.2f);
+        float x = pl.getX() + 16.0f;
+        chefHat (g, { x, pl.getY() + 3.0f, 24.0f, 23.0f }, 8);
+        x += 31.0f;
+        g.setFont (f);
+        text (g, "CHEF CATTA", { x, pl.getY(), tw2 + 4.0f, pl.getHeight() }, Justification::centredLeft, Ink::cream);
+        g.setFont (hand (16.0f));
+        text (g, "dsp", { x + tw2 + 6.0f, pl.getY() + 1.0f, 30.0f, pl.getHeight() }, Justification::centredLeft, Ink::cream.withAlpha (0.85f));
     }
 }
 
@@ -1131,50 +1174,32 @@ void VocalRiserAudioProcessorEditor::resized()
 {
     bgCache = {};
     const int W = logicalW;
-    const int inset = riserThemeId == 0 ? 20 : 26;
 
-    // intestazione: SALVA e RESET a destra
-    resetBtn.setBounds (W - inset - 92, 18, 92, 36);
-    saveBtn.setBounds (W - inset - 92 - 96, 18, 92, 36);
+    resetBtn.setBounds (W - 98, 15, 88, 37);
+    saveBtn.setBounds  (W - 188, 15, 88, 37);
 
-    // display con la forma d'onda; CATTURA e LOOP negli angoli in basso
-    displayArea = { inset + 2, 64, W - 2 * inset - 4, 236 };
-    const int ks = 196;
-    amountKnob.setBounds (W / 2 - ks / 2, displayArea.getBottom() - 78, ks, ks);
-    // forma d'onda: occupa (in proporzione) lo spazio del display sopra l'incavo della pizza
-    {
-        const int notchTop = amountKnob.getBounds().getCentreY() - (amountKnob.getWidth() / 2 + 10);
-        const int mx = juce::roundToInt ((float) displayArea.getWidth() * 0.035f);
-        const int top = displayArea.getY() + juce::roundToInt ((float) displayArea.getHeight() * 0.05f);
-        wave.setBounds (displayArea.getX() + mx, top, displayArea.getWidth() - 2 * mx, juce::jmax (40, notchTop - 6 - top));
-    }
-    const int cy = displayArea.getBottom() - 44;
-    captureBtn.setBounds (displayArea.getX() + 8, cy, 104, 38);
-    loopBtn.setBounds (displayArea.getRight() - 112, cy, 104, 38);
+    // la bocca del forno
+    wave.setBounds (36, 92, W - 72, 174);
 
-    intensityArea = { W / 2 - 60, amountKnob.getBottom() - 4, 120, 46 };
+    // la pizza sulla pala
+    amountKnob.setBounds (W / 2 - 101, 218, 202, 202);
+    intensityArea = { W / 2 - 40, 428, 80, 30 };
 
-    // DURATA e IMMAGINE
-    const int sy = intensityArea.getBottom() + 6;
-    lengthSel.setBounds (W / 2 - 190, sy, 170, 54);
-    imageTitleArea = { W / 2 + 20, sy, 170, 15 };
-    stereoBtn.setBounds (W / 2 + 20, sy + 15, 170, 40);
+    captureBtn.setBounds (14, 300, 112, 46);
+    loopBtn.setBounds    (W - 126, 300, 112, 46);
 
-    // effetti in fila
-    const int fy = stereoBtn.getBottom() + 26;
-    const int fw = (W - 2 * inset - 20) / 3;
+    lengthSel.setBounds (12, 424, 180, 60);
+    stereoBtn.setBounds (W - 192, 424, 180, 60);
+
+    const int fw = 144, gap = 4, x0 = (W - 3 * fw - 2 * gap) / 2;
     for (int i = 0; i < 3; ++i)
-        fxBtns[(size_t) i].setBounds (inset + 10 + i * fw, fy, fw, 32);
-    // la freccia del menu sta subito dopo la scritta STUTTER
-    const auto sb = fxBtns[1].getBounds();
-    const float tw = juce::GlyphArrangement::getStringWidth (handFont (19.0f, 0.06f), "STUTTER");
-    const int chevX = juce::roundToInt ((float) sb.getCentreX() + (13.0f + 8.0f + tw) * 0.5f + 4.0f);
-    stutMenuBtn.setBounds (chevX, sb.getY() + 4, 24, 24);
+        fxBtns[(size_t) i].setBounds (x0 + i * (fw + gap), 496, fw, 104);
+    stutMenuBtn.setBounds (fxBtns[1].getRight() - 32, fxBtns[1].getY() + 9, 22, 22);
 
     // tutti i controlli vengono ingranditi insieme al disegno
     for (auto* c : getChildren())
-        if (dynamic_cast<juce::TooltipWindow*> (c) == nullptr)
-            c->setTransform (juce::AffineTransform::scale (uiScale));
+        if (dynamic_cast<TooltipWindow*> (c) == nullptr)
+            c->setTransform (AffineTransform::scale (uiScale));
 
     if (stutPopup.isVisible()) showStutterMenu (true);
 }
@@ -1184,17 +1209,15 @@ void VocalRiserAudioProcessorEditor::showStutterMenu (bool show)
     if (show)
     {
         const auto sb = fxBtns[1].getBounds();
-        const int x = juce::jlimit (8, logicalW - StutterPopup::width - 8, sb.getCentreX() - StutterPopup::width / 2);
-        stutPopup.setTopLeftPosition (x, sb.getY() - StutterPopup::height + 4);
-        stutPopup.setArrowX ((float) (sb.getX() + 50 - x));
+        const int x = jlimit (8, logicalW - StutterPopup::width - 8, sb.getCentreX() - StutterPopup::width / 2);
+        stutPopup.setTopLeftPosition (x, sb.getY() - StutterPopup::height + 10);
+        stutPopup.setArrowX ((float) (stutMenuBtn.getBounds().getCentreX() - x));
         stutPopup.toFront (false);
     }
     stutPopup.setVisible (show);
-    stutMenuBtn.getProperties().set ("icon", show ? "chevronDown" : "chevron");
-    stutMenuBtn.repaint();
 }
 
-void VocalRiserAudioProcessorEditor::mouseDown (const juce::MouseEvent& e)
+void VocalRiserAudioProcessorEditor::mouseDown (const MouseEvent& e)
 {
     if (! stutPopup.isVisible()) return;
     const auto pos = e.getEventRelativeTo (this).getPosition();
@@ -1215,32 +1238,27 @@ void VocalRiserAudioProcessorEditor::timerCallback()
     lastPreviewPlaying = playingPreview;
 
     saveBtn.setEnabled (proc.hasRender());
-    const bool armed = proc.getCaptureState() != VocalRiserAudioProcessor::stateIdle;
-    captureBtn.setToggleState (armed, juce::dontSendNotification);
-    const auto capText = proc.getCaptureState() == VocalRiserAudioProcessor::stateRecording ? "ASCOLTO..." : "CATTURA";
-    if (captureBtn.getButtonText() != capText) captureBtn.setButtonText (capText);
+    const int  state = proc.getCaptureState();
+    const bool armed = state != VocalRiserAudioProcessor::stateIdle;
+    captureBtn.setToggleState (armed, dontSendNotification);
+    const String capText = armed ? "ASCOLTO" : "CATTURA", capIcon = armed ? "ear" : "rec";
+    if (captureBtn.getButtonText() != capText)
+    {
+        captureBtn.getProperties().set ("icon", capIcon);
+        captureBtn.setButtonText (capText);
+    }
+    const float t = (float) (Time::getMillisecondCounter() % 1400) / 1400.0f;
+    wave.setGlow (state == VocalRiserAudioProcessor::stateRecording ? 1.0f : armed ? 0.35f + 0.3f * std::sin (twoPi * t) : 0.0f);
 
     // Voce stereo: resta stereo, il selettore si blocca su STEREO
     const int src = proc.getSourceStereo();
     if (src != lastSourceStereo)
     {
         lastSourceStereo = src;
-        if (src == 1)
-        {
-            stereoBtn.setEnabled (false);
-            stereoBtn.setButtonText ("STEREO");
-            stereoBtn.getProperties().set ("forceOn", true);
-        }
-        else
-        {
-            stereoBtn.setEnabled (true);
-            stereoBtn.getProperties().remove ("forceOn");
-        }
-        repaint (imageTitleArea.toFloat().transformedBy (juce::AffineTransform::scale (uiScale)).getSmallestIntegerContainer().expanded (2));
+        stereoBtn.setEnabled (src != 1);
+        stereoBtn.getProperties().set ("forceOn", src == 1);
+        stereoBtn.repaint();
     }
-    if (src != 1)
-    {
-        const auto t = stereoBtn.getToggleState() ? "STEREO" : "MONO";
-        if (stereoBtn.getButtonText() != t) stereoBtn.setButtonText (t);
-    }
+    const String st = src == 1 || stereoBtn.getToggleState() ? "STEREO" : "MONO";
+    if (stereoBtn.getButtonText() != st) stereoBtn.setButtonText (st);
 }

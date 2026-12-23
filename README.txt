@@ -28,16 +28,22 @@ INSTALLA
 
 USA
   1. Metti Chef Riser sulla traccia della voce.
-  2. Premi CATTURA, poi play sulla frase.
-  3. Regola INTENSITÀ, DURATA, IMMAGINE e gli effetti.
-  4. Accendi LOOP e ferma la DAW: il riser suona in loop
-     dall'uscita audio del Mac. Quando premi play si zittisce.
-  5. Trascina la forma d'onda nella timeline: finisce dove attacca la voce.
-     SALVA lo esporta in Documenti/Chef Riser.
+  2. Premi CATTURA, poi play sulla frase. Il riser nasce dalla prima
+     sillaba: respiri e rumori prima della voce vengono saltati.
+     Un secondo clic su CATTURA annulla.
+  3. Gira la pizza per l'intensità. Scegli DURATA (in battute),
+     IMMAGINE (mono o stereo) e gli effetti FILTRO, STUTTER e PHONE.
+  4. Accendi LOOP e ferma la DAW: il riser suona in loop dall'uscita
+     audio del computer. Quando premi play si zittisce.
+  5. Trascina le fiamme sulla traccia: il riser finisce dove attacca
+     la voce. SALVA lo mette in Documenti > Chef Riser.
 
-  Il riser esce con il picco a -9 dB.
+  STUTTER: il pulsante tondo sul riquadro apre timing, quantità e
+  ping pong. I colpi cadono sul battere e nell'ultimo quarto del
+  riser raddoppiano.
+  Se cambi il tempo della sessione, il riser si riadatta da solo.
   RESET cancella la frase catturata e lascia i controlli come sono.
-  La freccia accanto a STUTTER apre timing, quantità e ping pong.
+  Il riser esce con il picco a -9 dB.
 
 
 SE QUALCOSA NON VA

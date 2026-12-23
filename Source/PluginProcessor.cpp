@@ -1,56 +1,14 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
-#include "RiserReverbs.h"
+#include "RiserEngine.h"
 
 namespace
 {
-    const double      beatsTable[]  = { 1.0, 2.0, 4.0, 8.0 };            // 1/4, 1/2, 1, 2 battute (4/4)
+    const double      barsTable[]   = { 0.25, 0.5, 1.0, 2.0 };           // durata in battute
     const char* const lengthNames[] = { "1-4bar", "1-2bar", "1bar", "2bar" };
     const char* const renderParams[] = { "amount", "length", "filterOn", "stutOn", "phoneOn",
                                          "stereoOn", "stutRate", "stutDepth", "pingPong" };
-    constexpr float thresholdGain = 0.0056f; // ~ -45 dBFS
-
-    // Trova dove finisce la prima parola: l'inviluppo scende sotto -12 dB
-    // rispetto al picco della parola (o sotto la soglia) per almeno 40 ms.
-    int findFirstWordLength (const juce::AudioBuffer<float>& cap, int capLen, int capCh, double sr)
-    {
-        const int hop      = juce::jmax (1, (int) (0.005 * sr));
-        const int win      = hop * 2;
-        const int minWord  = (int) (0.08 * sr);
-        const int maxWord  = juce::jmin (capLen, (int) (1.2 * sr));
-        const int dipHold  = (int) (0.04 * sr);
-        const int release  = (int) (0.02 * sr);
-
-        float peak = 0.0f;
-        int dipStart = -1;
-
-        for (int pos = 0; pos + win <= capLen; pos += hop)
-        {
-            double sum = 0.0;
-            for (int ch = 0; ch < capCh; ++ch)
-            {
-                const float* d = cap.getReadPointer (ch, pos);
-                for (int i = 0; i < win; ++i) sum += (double) d[i] * d[i];
-            }
-            const float env = (float) std::sqrt (sum / (double) (win * capCh));
-            peak = juce::jmax (peak, env);
-
-            const bool dip = pos > minWord && (env < peak * 0.25f || env < thresholdGain * 0.5f);
-            if (dip)
-            {
-                if (dipStart < 0) dipStart = pos;
-                if (pos - dipStart >= dipHold)
-                    return juce::jmin (capLen, dipStart + release);
-            }
-            else
-            {
-                dipStart = -1;
-            }
-
-            if (pos >= maxWord) break;
-        }
-        return juce::jmax (1, maxWord); // nota lunga senza pause: tieni al massimo 1,2 s
-    }
+    constexpr float thresholdGain = 0.0056f; // ~ -45 dBFS: da qui parte la registrazione
 }
 
 //==============================================================================
@@ -99,7 +57,7 @@ VocalRiserAudioProcessor::VocalRiserAudioProcessor()
         apvts.addParameterListener (id, this);
 
     renderThread = std::make_unique<RiserRenderThread> (*this);
-    renderThread->startThread (juce::Thread::Priority::low);
+    renderThread->startThread (juce::Thread::Priority::normal);
 }
 
 VocalRiserAudioProcessor::~VocalRiserAudioProcessor()
@@ -158,8 +116,21 @@ void VocalRiserAudioProcessor::prepareToPlay (double sampleRate, int)
         const bool srChanged = std::abs (sampleRate - sr) > 0.5 || captureMax == 0;
         if (srChanged)
         {
+            // la frase catturata non si perde: viene convertita alla nuova frequenza
+            const int idx = publishedIdx.load();
+            if (restored == nullptr && idx >= 0 && captureLens[(size_t) idx] > 0)
+            {
+                auto r = std::make_unique<RestoredCapture>();
+                const int chans = juce::jlimit (1, 2, captureChans[(size_t) idx]), len = captureLens[(size_t) idx];
+                r->audio.setSize (chans, len);
+                for (int ch = 0; ch < chans; ++ch)
+                    r->audio.copyFrom (ch, 0, captures[(size_t) idx], ch, 0, len);
+                r->sr = sr; r->bpm = captureBpms[(size_t) idx];
+                restored = std::move (r);
+            }
+
             sr = sampleRate;
-            captureMax = (int) (8.5 * sr); // basta per 2 battute anche a 60 BPM
+            captureMax = (int) (captureSeconds * sr);
             for (auto& c : captures) { c.setSize (2, captureMax); c.clear(); }
             captureLens = { 0, 0 };
             writeIdx = 0;
@@ -174,11 +145,11 @@ void VocalRiserAudioProcessor::prepareToPlay (double sampleRate, int)
         }
 
         int ringSize = 1;
-        while (ringSize < (int) (0.05 * sr)) ringSize <<= 1;
+        while (ringSize < (int) (0.12 * sr)) ringSize <<= 1;
         for (auto& r : preRing) r.assign ((size_t) ringSize, 0.0f);
         ringMask = ringSize - 1;
         ringPos = 0;
-        prerollLen = (int) (0.008 * sr);
+        prerollLen = (int) (0.08 * sr);            // cosi non si perde una "s" o una "f" che entra piano
         recLen = 0;
         silenceCount = 0;
         wasPlaying = false;
@@ -193,9 +164,10 @@ void VocalRiserAudioProcessor::prepareToPlay (double sampleRate, int)
 //==============================================================================
 void VocalRiserAudioProcessor::finishCapture (int& state)
 {
-    if (recLen < (int) (0.15 * sr))
+    // senza contare il silenzio finale e il pre-roll
+    if (recLen - silenceCount - prerollLen < (int) (0.10 * sr))
     {
-        state = stateArmed; // troppo corto: resta in ascolto
+        state = stateArmed; // un clic o un colpo, non una voce: resta in ascolto
         return;
     }
 
@@ -224,7 +196,10 @@ void VocalRiserAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     if (auto* ph = getPlayHead())
         if (auto pos = ph->getPosition())
         {
-            if (auto b = pos->getBpm()) bpm = *b;
+            if (auto b = pos->getBpm()) { bpm = *b; hostBpm.store (juce::jlimit (40.0, 300.0, bpm)); }
+            if (auto ts = pos->getTimeSignature())
+                if (ts->numerator > 0 && ts->denominator > 0)
+                    hostBarBeats.store (juce::jlimit (1.0, 16.0, 4.0 * ts->numerator / ts->denominator));
             playing = pos->getIsPlaying();
         }
     bpm = juce::jlimit (40.0, 300.0, bpm);
@@ -232,6 +207,7 @@ void VocalRiserAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     hostPlaying.store (playing);
 
     int state = captureState.load();
+    int stateSeen = state;
     if (clearRequested.exchange (false))
     {
         // se dopo RESET hai gia premuto CATTURA, resta in ascolto
@@ -287,26 +263,24 @@ void VocalRiserAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
         }
     }
 
-    captureState.store (state);
+    // Se intanto e stato premuto CATTURA o RESET, vale il pulsante (prima il clic poteva andare perso)
+    captureState.compare_exchange_strong (stateSeen, state);
 
     // --- Anteprima in loop: solo quando il trasporto della DAW e fermo -------
     bool playingPreview = false;
-    if (previewLoop.load() && ! playing && ! usingPreviewDevice.load())
+    if (previewLoop.load() && editorOpen.load() && ! playing && ! usingPreviewDevice.load())
     {
         const juce::SpinLock::ScopedTryLockType lock (previewLock);
         if (lock.isLocked() && previewBuf != nullptr && previewBuf->getNumSamples() > 0)
         {
             const int len = previewBuf->getNumSamples();
-            const int gap = 0;                                  // loop continuo, senza pausa in fondo
-            const int cycle = len + gap;
 
             int pos = previewPos.load (std::memory_order_relaxed);
             for (int i = 0; i < n; ++i)
             {
-                if (pos >= cycle) pos = 0;
-                if (pos < len)
-                    for (int ch = 0; ch < numOut; ++ch)
-                        buffer.addSample (ch, i, previewBuf->getSample (juce::jmin (ch, 1), pos));
+                if (pos >= len) pos = 0;
+                for (int ch = 0; ch < numOut; ++ch)
+                    buffer.addSample (ch, i, previewBuf->getSample (juce::jmin (ch, 1), pos));
                 ++pos;
             }
             previewPos.store (pos, std::memory_order_relaxed);
@@ -375,6 +349,14 @@ void VocalRiserAudioProcessor::setPreviewLoop (bool shouldLoop)
     else            closePreviewDevice();
 }
 
+// Finestra chiusa = loop muto (non c'e modo di spegnerlo); riaprendola riprende
+void VocalRiserAudioProcessor::setEditorOpen (bool open)
+{
+    if (open && previewLoop.load()) openPreviewDevice();
+    else if (! open)                closePreviewDevice();
+    editorOpen.store (open);
+}
+
 void VocalRiserAudioProcessor::openPreviewDevice()
 {
     if (previewDevice != nullptr) return;
@@ -388,6 +370,7 @@ void VocalRiserAudioProcessor::openPreviewDevice()
     }
     devicePos = 0.0;
     deviceLastLen = 0;
+    deviceLast[0] = deviceLast[1] = deviceOffset[0] = deviceOffset[1] = 0.0f;
     previewCallback = std::make_unique<PreviewDeviceCallback> (*this);
     dm->addAudioCallback (previewCallback.get());
     previewDevice = std::move (dm);
@@ -412,23 +395,46 @@ void VocalRiserAudioProcessor::renderPreviewToDevice (float* const* out, int num
     for (int ch = 0; ch < numOut; ++ch)
         if (out[ch] != nullptr) juce::FloatVectorOperations::clear (out[ch], numSamples);
 
+    // Niente click quando il loop parte, si ferma o cambia riser: la differenza tra l'ultimo
+    // campione suonato e il primo nuovo viene assorbita in pochi millisecondi.
+    const float fall = std::exp (-1.0f / (0.004f * (float) juce::jmax (8000.0, deviceSampleRate)));
+    auto smooth = [&]
+    {
+        for (int ch = 0; ch < juce::jmin (numOut, 2); ++ch)
+        {
+            if (out[ch] == nullptr || numSamples <= 0) continue;
+            float& last = deviceLast[ch];
+            float& off  = deviceOffset[ch];
+            if (deviceJump) off = last - out[ch][0];
+            for (int i = 0; i < numSamples; ++i) { out[ch][i] += off; off *= fall; }
+            if (std::abs (off) < 1.0e-6f) off = 0.0f;
+            last = out[ch][numSamples - 1];
+        }
+        deviceJump = false;
+    };
+
     // DAW ferma = l'host non sta suonando, oppure non chiama piu il plugin da un po'
     const bool dawStopped = ! hostPlaying.load()
                          || juce::Time::getMillisecondCounter() - lastProcessMs.load() > 150;
 
     if (! previewLoop.load() || ! dawStopped)
     {
-        devicePlaying.store (false);
+        deviceJump = devicePlaying.exchange (false);
         devicePos = 0.0;                    // alla prossima pausa riparte dall'inizio
+        smooth();
         return;
     }
 
     const juce::SpinLock::ScopedTryLockType lock (previewLock);
     if (! lock.isLocked() || previewBuf == nullptr || previewBuf->getNumSamples() < 2)
     {
-        devicePlaying.store (false);
+        deviceJump = devicePlaying.exchange (false);
+        smooth();
         return;
     }
+    const int gen = previewGeneration;
+    deviceJump = ! devicePlaying.load() || gen != deviceLastGen;
+    deviceLastGen = gen;
 
     const int len = previewBuf->getNumSamples();
     if (deviceLastLen > 0 && len != deviceLastLen)
@@ -436,16 +442,15 @@ void VocalRiserAudioProcessor::renderPreviewToDevice (float* const* out, int num
     deviceLastLen = len;
 
     const double ratio = previewSr.load() / juce::jmax (1.0, deviceSampleRate);
-    const double cycle = (double) (len + previewGap.load());
+    const double cycle = (double) len;
     const float* src[2] = { previewBuf->getReadPointer (0), previewBuf->getReadPointer (juce::jmin (1, previewBuf->getNumChannels() - 1)) };
 
     for (int i = 0; i < numSamples; ++i)
     {
-        if (devicePos >= cycle) devicePos -= cycle;
-        if (devicePos < (double) (len - 1))
+        while (devicePos >= cycle) devicePos -= cycle;
         {
-            const int    k = (int) devicePos;
-            const float  f = (float) (devicePos - (double) k);
+            const int    k = juce::jmin (len - 2, (int) devicePos);
+            const float  f = (float) juce::jmin (1.0, devicePos - (double) k);
             for (int ch = 0; ch < juce::jmin (numOut, 2); ++ch)
                 if (out[ch] != nullptr)
                     out[ch][i] = src[ch][k] + f * (src[ch][k + 1] - src[ch][k]);
@@ -456,6 +461,7 @@ void VocalRiserAudioProcessor::renderPreviewToDevice (float* const* out, int num
     }
     previewProgress.store (juce::jmin (1.0f, (float) (devicePos / (double) len)));
     devicePlaying.store (true);
+    smooth();
 }
 
 void VocalRiserAudioProcessor::requestRenderIfNeeded()
@@ -464,7 +470,11 @@ void VocalRiserAudioProcessor::requestRenderIfNeeded()
 
     const int counter = captureCounter.load();
     const bool newCapture = counter != lastRequestedCounter;
-    if (newCapture || paramsDirty.exchange (false))
+    // se cambia il tempo della sessione (a DAW ferma) il riser si riadatta
+    const bool tempoChanged = renderReady.load() && ! hostPlaying.load() && hostBpm.load() > 0.0
+                              && (std::abs (hostBpm.load() - renderedBpm.load()) > 0.01
+                                  || std::abs (hostBarBeats.load() - renderedBarBeats.load()) > 0.01);
+    if (paramsDirty.exchange (false) || newCapture || tempoChanged)
     {
         lastRequestedCounter = counter;
         static_cast<RiserRenderThread*> (renderThread.get())->request();
@@ -513,16 +523,11 @@ void VocalRiserAudioProcessor::renderRiser()
         }
     }
 
-    const float  amount     = pAmount->load();
-    const int    lenIdx     = jlimit (0, 3, (int) pLength->load());
-    const double secPerBeat = 60.0 / bpm;
-    const int    Ls         = jmax (256, (int) std::round (beatsTable[lenIdx] * secPerBeat * rate));
-
-    // 1) ALGORITMO DELLA PRIMA VERSIONE: la prima parte della prima parola (l'attacco),
-    //    cioe il 40% della parola, tra 80 e 250 ms
-    const int wordLen   = findFirstWordLength (cap, capLen, capCh, rate);
-    const int attackLen = jlimit ((int) (0.08 * rate), (int) (0.25 * rate), (int) (wordLen * 0.4));
-    const int seg       = jmax (1, jmin (wordLen, attackLen, Ls));
+    // tempo e battuta attuali della sessione (non quelli del momento della cattura)
+    if (hostBpm.load() > 0.0) bpm = hostBpm.load();
+    const double barBeats = hostBarBeats.load();
+    renderedBpm.store (bpm);
+    renderedBarBeats.store (barBeats);
 
     // Sorgente stereo o mono? (una traccia stereo con L = R conta come mono)
     bool srcStereo = false;
@@ -538,138 +543,31 @@ void VocalRiserAudioProcessor::renderRiser()
         }
         srcStereo = diff > sum * 0.001; // differenza oltre -30 dB
     }
-    sourceStereo.store (srcStereo ? 1 : 0);
 
-    const bool pingPong = pStutOn->load() > 0.5f && pPingPong->load() > 0.5f;
-    const auto image = srcStereo                               ? RiserReverbs::keepStereo
-                     : (pStereoOn->load() > 0.5f || pingPong)  ? RiserReverbs::monoToStereo
-                                                               : RiserReverbs::monoOut;
+    static constexpr double stutBeats[] = { 1.0, 0.5, 0.25, 0.125 };   // 1/4, 1/8, 1/16, 1/32
+    const int lenIdx = jlimit (0, 3, (int) pLength->load());
 
-    auto normalise = [] (AudioBuffer<float>& b, float targetPeak)
-    {
-        const float mag = b.getMagnitude (0, b.getNumSamples());
-        if (mag > 1.0e-6f) b.applyGain (targetPeak / mag);
-    };
+    RiserEngine::Settings st;
+    st.amount       = pAmount->load();
+    st.bpm          = bpm;
+    st.beats        = barsTable[lenIdx] * barBeats;
+    st.filter       = pFilterOn->load() > 0.5f;
+    st.phone        = pPhoneOn->load()  > 0.5f;
+    st.stutter      = pStutOn->load()   > 0.5f;
+    st.stutterBeats = stutBeats[jlimit (0, 3, (int) pStutRate->load())];
+    st.stutterDepth = pStutDepth->load();
+    st.pingPong     = st.stutter && pPingPong->load() > 0.5f;
+    st.peakDb       = outputPeakDb;
+    st.image        = srcStereo                                ? RiserEngine::keepStereo
+                    : (pStereoOn->load() > 0.5f || st.pingPong) ? RiserEngine::monoToStereo
+                                                                : RiserEngine::monoOut;
 
-    // Inizio della frase, rovesciato
-    AudioBuffer<float> rev (2, seg);
-    for (int ch = 0; ch < 2; ++ch)
-    {
-        const float* src = cap.getReadPointer (jmin (ch, capCh - 1));
-        float* dst = rev.getWritePointer (ch);
-        for (int j = 0; j < seg; ++j) dst[j] = src[seg - 1 - j];
-    }
-    // la fine della parola (ora all'inizio) entra morbida
-    const int wordFade = jmin (seg / 3, (int) (0.02 * rate));
-    for (int ch = 0; ch < 2; ++ch) rev.applyGainRamp (ch, 0, wordFade, 0.0f, 1.0f);
-
-    // 2) Eco a tempo + riverbero (solo wet) sulla voce rovesciata. Niente allungamenti:
-    //    la coda e quella vera del riverbero.
-    const int total = seg + Ls;
-    AudioBuffer<float> wet (2, total);
-    wet.clear();
-    for (int ch = 0; ch < 2; ++ch) wet.copyFrom (ch, 0, rev, ch, 0, seg);
-
-    const int   dly = jmax (1, (int) (0.75 * secPerBeat * rate));
-    const float fb  = 0.30f + 0.30f * amount;
-    for (int ch = 0; ch < 2; ++ch)
-    {
-        float* w = wet.getWritePointer (ch);
-        const int offset = ch == 0 ? dly : dly + dly / 3; // leggero ping-pong
-        for (int j = offset; j < total; ++j) w[j] += fb * w[j - offset];
-    }
-
-    // Riverbero della prima versione
-    Reverb rv;
-    rv.setSampleRate (rate);
-    Reverb::Parameters rp;
-    rp.roomSize   = jlimit (0.0f, 0.985f, 0.80f + 0.16f * amount + (lenIdx >= 2 ? 0.04f * (float) (lenIdx - 1) : 0.0f));
-    rp.damping    = 0.35f;
-    rp.wetLevel   = 0.33f;
-    rp.dryLevel   = 0.0f;
-    rp.width      = 1.0f;
-    rp.freezeMode = 0.0f;
-    rv.setParameters (rp);
-    for (int pos = 0; pos < total; pos += 512)
-        rv.processStereo (wet.getWritePointer (0) + pos, wet.getWritePointer (1) + pos, jmin (512, total - pos));
-
-    // 3) Coda rovesciata: il riser finisce esattamente dove parte la voce
-    AudioBuffer<float> out (2, Ls);
-    for (int ch = 0; ch < 2; ++ch)
-    {
-        const float* w = wet.getReadPointer (ch);
-        float* o = out.getWritePointer (ch);
-        for (int j = 0; j < Ls; ++j) o[j] = w[seg + Ls - 1 - j];
-    }
-    normalise (out, 0.5f);
-
-    // 5) Filtro, phone, stutter, crescendo
-    dsp::ProcessSpec spec { rate, 512, 2 };
-    dsp::StateVariableTPTFilter<float> hp, phHp, phLp;
-    hp.prepare (spec);   hp.setType (dsp::StateVariableTPTFilterType::highpass);  hp.setResonance (0.9f);
-    phHp.prepare (spec); phHp.setType (dsp::StateVariableTPTFilterType::highpass); phHp.setCutoffFrequency (450.0f);
-    phLp.prepare (spec); phLp.setType (dsp::StateVariableTPTFilterType::lowpass);  phLp.setCutoffFrequency (2800.0f);
-
-    const bool  filterOn = pFilterOn->load() > 0.5f;
-    const bool  phoneOn  = pPhoneOn->load()  > 0.5f;
-    const bool  stutOn   = pStutOn->load()   > 0.5f;
-    const float stutAmt  = pStutDepth->load();
-    const float fMax     = 200.0f * std::pow (10.0f, amount);   // 200 Hz -> 2 kHz
-    const float volRange = 4.0f + 14.0f * amount;
-    static constexpr double stutDiv[] = { 1.0, 0.5, 0.25, 0.125 };   // 1/4, 1/8, 1/16, 1/32
-    const double stutPeriod = secPerBeat * rate * stutDiv[jlimit (0, 3, (int) pStutRate->load())];
-
-    // Stutter: QUANTITA regola quanto scende il volume nelle pause.
-    // 0 % = -5 dB, 100 % = silenzio. Attacco e rilascio morbidi: niente click anche al 100 %.
-    const float stutFloor = Decibels::decibelsToGain (-5.0f) * (1.0f - jlimit (0.0f, 1.0f, stutAmt));
-    const float attCoeff = 1.0f - std::exp (-1.0f / (0.004f * (float) rate));
-    const float relCoeff = 1.0f - std::exp (-1.0f / (0.012f * (float) rate));
-    float gate[2] = { 1.0f, 1.0f };
-
-    for (int j = 0; j < Ls; ++j)
-    {
-        const float p = (float) j / (float) (Ls - 1);
-
-        if (filterOn && (j & 15) == 0)
-            hp.setCutoffFrequency (20.0f * std::pow (fMax / 20.0f, p));
-
-        float target[2] = { 1.0f, 1.0f };
-        if (stutOn)
-        {
-            double ph = (double) (Ls - 1 - j) / stutPeriod;    // allineato alla fine (attacco della voce)
-            ph -= std::floor (ph);
-            const bool  onL   = ph < 0.55;
-            // ping pong: il destro suona quando il sinistro tace, e viceversa
-            const bool  onR   = pingPong ? (ph >= 0.45) : onL;
-            target[0] = onL ? 1.0f : stutFloor;
-            target[1] = onR ? 1.0f : stutFloor;
-        }
-        for (int ch = 0; ch < 2; ++ch)
-            gate[ch] += (target[ch] > gate[ch] ? attCoeff : relCoeff) * (target[ch] - gate[ch]);
-
-        const float vol = Decibels::decibelsToGain (-volRange * std::pow (1.0f - p, 1.2f));
-
-        for (int ch = 0; ch < 2; ++ch)
-        {
-            float x = out.getSample (ch, j);
-            if (filterOn) x = hp.processSample (ch, x);
-            if (phoneOn)  x = std::tanh (2.5f * phLp.processSample (ch, phHp.processSample (ch, x)));
-            out.setSample (ch, j, x * gate[ch] * vol);
-        }
-    }
-
-    if (image == RiserReverbs::monoOut)
-        out.copyFrom (1, 0, out, 0, 0, Ls);   // uscita mono: L e R identici
-
-    // 6) Picco a -9 dBFS (in linea con le altre tracce del progetto) e micro-fade
-    normalise (out, Decibels::decibelsToGain (outputPeakDb));
-    const int fadeIn = jmin (Ls / 4, (int) (0.01 * rate));
-    const int fadeOut = jmin (Ls / 4, (int) (0.002 * rate));
-    for (int ch = 0; ch < 2; ++ch)
-    {
-        out.applyGainRamp (ch, 0, fadeIn, 0.0f, 1.0f);
-        out.applyGainRamp (ch, Ls - fadeOut, fadeOut, 1.0f, 0.0f);
-    }
+    AudioBuffer<float> out;
+    RiserEngine::Onset onset;
+    if (! RiserEngine::render (cap, capLen, rate, st, out, onset,
+                               [this, epoch] { return captureEpoch.load() != epoch || renderThread->threadShouldExit(); }))
+        return;
+    const int Ls = out.getNumSamples();
 
     // 8) Forma d'onda per l'interfaccia
     constexpr int bins = 300;
@@ -687,8 +585,8 @@ void VocalRiserAudioProcessor::renderRiser()
     // 9) Pubblica il risultato (a meno che nel frattempo non sia stato premuto RESET)
     if (captureEpoch.load() != epoch)
         return;
+    sourceStereo.store (srcStereo ? 1 : 0);
     previewSr.store (rate);
-    previewGap.store (0);                     // loop continuo, senza pausa
     {
         const ScopedLock sl (resultLock);
         rendered     = std::make_shared<const AudioBuffer<float>> (out);
@@ -696,7 +594,7 @@ void VocalRiserAudioProcessor::renderRiser()
         renderedSr   = rate;
         renderedName = String (roundToInt (bpm)) + "bpm_" + lengthNames[lenIdx];
         renderInfo   = String (roundToInt (bpm)) + " BPM  ·  " + String (Ls / rate, 2) + " s  ·  sillaba "
-                       + String (roundToInt (1000.0 * seg / rate)) + " ms  ·  " + (srcStereo ? "voce stereo" : "voce mono");
+                       + String (roundToInt (1000.0 * (onset.end - onset.start) / rate)) + " ms  ·  " + (srcStereo ? "voce stereo" : "voce mono");
         renderedFile = File();
     }
     renderReady.store (true);
@@ -714,6 +612,7 @@ void VocalRiserAudioProcessor::renderRiser()
         else if (oldLen == 0)
             previewPos.store (0, std::memory_order_relaxed);
         std::swap (previewBuf, fresh);
+        ++previewGeneration;
     }
     // il buffer vecchio viene liberato qui, fuori dal lock e fuori dall'audio thread
 }
@@ -762,25 +661,33 @@ void VocalRiserAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     auto state = apvts.copyState();
     state.removeChild (state.getChildWithName ("CAPTURE"), nullptr);
 
-    // Salva nella sessione anche l'inizio della frase catturata (max 1,5 s),
+    // Salva nella sessione anche l'inizio della frase catturata ,
     // cosi riaprendo il progetto il riser c'e ancora
     {
         const juce::ScopedLock sl (captureLock);
         const int idx = publishedIdx.load();
         if (idx >= 0 && captureLens[(size_t) idx] > 0)
         {
-            const int len = juce::jmin (captureLens[(size_t) idx], (int) (1.5 * sr));
+            const int len = captureLens[(size_t) idx];
             const int chans = juce::jlimit (1, 2, captureChans[(size_t) idx]);
-            juce::MemoryBlock mb;
+            // 16 bit con il suo guadagno: la sessione pesa la meta
+            const float gain = juce::jmax (1.0e-6f, captures[(size_t) idx].getMagnitude (0, len));
+            juce::MemoryBlock mb (sizeof (juce::int16) * (size_t) (len * chans));
+            auto* w = static_cast<juce::int16*> (mb.getData());
             for (int ch = 0; ch < chans; ++ch)
-                mb.append (captures[(size_t) idx].getReadPointer (ch), sizeof (float) * (size_t) len);
+            {
+                const float* x = captures[(size_t) idx].getReadPointer (ch);
+                for (int i = 0; i < len; ++i)
+                    *w++ = (juce::int16) juce::ByteOrder::swapIfBigEndian ((juce::uint16) (juce::int16) juce::roundToInt (juce::jlimit (-1.0f, 1.0f, x[i] / gain) * 32767.0f));
+            }
 
             juce::ValueTree c ("CAPTURE");
             c.setProperty ("sr", sr, nullptr);
             c.setProperty ("bpm", captureBpms[(size_t) idx], nullptr);
             c.setProperty ("chans", chans, nullptr);
             c.setProperty ("len", len, nullptr);
-            c.setProperty ("data", mb.toBase64Encoding(), nullptr);
+            c.setProperty ("gain", gain, nullptr);
+            c.setProperty ("data16", mb.toBase64Encoding(), nullptr);
             state.appendChild (c, nullptr);
         }
     }
@@ -801,13 +708,25 @@ void VocalRiserAudioProcessor::setStateInformation (const void* data, int sizeIn
     {
         juce::MemoryBlock mb;
         const int len = c["len"], chans = juce::jlimit (1, 2, (int) c["chans"]);
-        if (len > 0 && mb.fromBase64Encoding (c["data"].toString())
-             && mb.getSize() >= sizeof (float) * (size_t) (len * chans))
+        const bool is16 = c.hasProperty ("data16");                     // le versioni 1.x salvavano in float ("data")
+        const size_t bytes = is16 ? sizeof (juce::int16) : sizeof (float);
+        if (len > 0 && len < 10 * 192000 && mb.fromBase64Encoding (c[is16 ? "data16" : "data"].toString())
+             && mb.getSize() >= bytes * (size_t) len * (size_t) chans)
         {
             auto r = std::make_unique<RestoredCapture>();
             r->audio.setSize (chans, len);
+            const float gain = c.getProperty ("gain", 1.0f);
             for (int ch = 0; ch < chans; ++ch)
-                r->audio.copyFrom (ch, 0, static_cast<const float*> (mb.getData()) + (size_t) ch * (size_t) len, len);
+            {
+                if (! is16)
+                {
+                    r->audio.copyFrom (ch, 0, static_cast<const float*> (mb.getData()) + (size_t) ch * (size_t) len, len);
+                    continue;
+                }
+                auto* x = static_cast<const juce::int16*> (mb.getData()) + (size_t) ch * (size_t) len;
+                for (int i = 0; i < len; ++i)
+                    r->audio.setSample (ch, i, gain * (float) (juce::int16) juce::ByteOrder::swapIfBigEndian ((juce::uint16) x[i]) / 32767.0f);
+            }
             r->sr = c["sr"];
             r->bpm = c["bpm"];
 
@@ -842,7 +761,8 @@ void VocalRiserAudioProcessor::applyRestoredCapture()
         else
         {
             juce::LagrangeInterpolator interp;
-            interp.process (ratio, src.getReadPointer (ch), dst.getWritePointer (ch), outLen);
+            // versione che conosce la lunghezza della sorgente: non legge oltre la fine
+            interp.process (ratio, src.getReadPointer (ch), dst.getWritePointer (ch), outLen, src.getNumSamples(), 0);
         }
     }
     captureLens[(size_t) slot]  = outLen;
