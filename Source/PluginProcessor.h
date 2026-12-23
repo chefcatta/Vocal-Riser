@@ -65,6 +65,7 @@ public:
     //== Render ==================================================================
     // Il riser viene calcolato su un thread a parte: l'interfaccia non si blocca mai.
     void requestRenderIfNeeded();        // da chiamare dal timer dell'interfaccia
+    double getRenderedBeats() const      { return renderedBeats.load(); }   // durata del riser in quarti
     int  getRenderGeneration() const     { return renderGeneration.load(); }
     bool hasRender() const               { return renderReady.load(); }
     std::shared_ptr<const std::vector<float>> getPeaks() const;
@@ -127,7 +128,7 @@ private:
 
     // tempo della sessione, letto a ogni blocco
     std::atomic<double> hostBpm { 0.0 }, hostBarBeats { 4.0 };
-    std::atomic<double> renderedBpm { 0.0 }, renderedBarBeats { 4.0 };
+    std::atomic<double> renderedBpm { 0.0 }, renderedBarBeats { 4.0 }, renderedBeats { 2.0 };
 
     std::atomic<bool> clearRequested { false };
     std::atomic<int>  captureEpoch { 0 };          // cambia a ogni RESET: i render vecchi non vengono pubblicati
@@ -135,7 +136,6 @@ private:
     std::atomic<float>* pAmount = nullptr;  std::atomic<float>* pLength = nullptr;
     std::atomic<float>* pFilterOn = nullptr; std::atomic<float>* pStutOn = nullptr;
     std::atomic<float>* pPhoneOn = nullptr;
-    std::atomic<float>* pStereoOn = nullptr;
     std::atomic<float>* pStutRate = nullptr; std::atomic<float>* pStutDepth = nullptr;
     std::atomic<float>* pPingPong = nullptr;
 

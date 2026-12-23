@@ -52,13 +52,13 @@ juce_add_plugin(VocalRiser
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD ${VR_COPY_AFTER_BUILD})
 
-# Font disegnati a mano dell'interfaccia (licenza SIL OFL, vedi Resources/fonts)
+# Font dell'interfaccia (licenza SIL OFL, vedi Resources/fonts)
 juce_add_binary_data(ChefRiserFonts
     HEADER_NAME BinaryData.h
     NAMESPACE BinaryData
     SOURCES
-        Resources/fonts/PatrickHand-Regular.ttf
-        Resources/fonts/Caprasimo-Regular.ttf)
+        Resources/fonts/Barlow-Medium.ttf
+        Resources/fonts/Barlow-SemiBold.ttf)
 set_target_properties(ChefRiserFonts PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
 
 target_sources(VocalRiser PRIVATE

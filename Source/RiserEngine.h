@@ -17,14 +17,12 @@ namespace RiserEngine
 {
     using Buffer = juce::AudioBuffer<float>;
 
-    enum Image { monoOut, monoToStereo, keepStereo };
-
     struct Settings
     {
         float  amount = 0.6f;
         double bpm = 120.0;
         double beats = 2.0;          // durata in quarti
-        Image  image = monoToStereo;
+        bool   stereoSource = false; // voce gia stereo: si conserva la sua immagine
         bool   filter = true, phone = false, stutter = true, pingPong = false;
         double stutterBeats = 0.25;  // durata di un passo in quarti
         float  stutterDepth = 0.5f;
@@ -374,7 +372,7 @@ namespace RiserEngine
             dry.copyFrom (ch, 0, syl, ch, 0, seg);
             for (int e = 1; e <= 2; ++e)
             {
-                const int at = (ch == 0 || s.image != monoToStereo ? d1 : d2) * e;
+                const int at = (ch == 0 || s.stereoSource ? d1 : d2) * e;
                 if (at + seg < total) dry.addFrom (ch, at, syl, ch, 0, seg, std::pow (eco, (float) e));
             }
             // un velo di ottava sopra che cresce con l'intensita (letta al doppio della velocita)
@@ -401,7 +399,6 @@ namespace RiserEngine
             applyCurve (XL, eq);
             cv.multiply (XL, HL, wet.getWritePointer (0), total, 1.0f);
             if (stop()) return false;
-            if (s.image != monoOut)
             {
                 auto hR = makeRoom (hl, sr, seconds, amount, 7717);
                 const auto HR = cv.forward (hR.data(), hl);
@@ -409,7 +406,6 @@ namespace RiserEngine
                 applyCurve (XR, eq);
                 cv.multiply (XR, HR, wet.getWritePointer (1), total, 1.0f);
             }
-            else wet.copyFrom (1, 0, wet, 0, 0, total);
         }
         if (stop()) return false;
 
@@ -466,11 +462,10 @@ namespace RiserEngine
             }
 
             // immagine: bassi al centro, e il riser si allarga avvicinandosi alla voce
-            if (s.image != monoOut)
             {
                 const float m = 0.5f * (l + r);
                 float sd = side.hp (0.5f * (l - r));
-                if (s.image == monoToStereo) sd *= 0.35f + 0.65f * p;
+                if (! s.stereoSource) sd *= 0.35f + 0.65f * p;
                 l = m + sd; r = m - sd;
             }
 
@@ -489,7 +484,7 @@ namespace RiserEngine
                 }
                 l = pluck[0].lp (l); r = pluck[1].lp (r);
                 gl *= env; gr *= env;
-                if (s.pingPong && s.image != monoOut && ! st.last)
+                if (s.pingPong && ! st.last)
                 {
                     const float away = 0.22f;                    // il lato opposto non sparisce del tutto
                     const bool left = (st.index & 1) != 0;
@@ -511,7 +506,6 @@ namespace RiserEngine
             auto* d = out.getWritePointer (ch);
             for (int j = 0; j < Ls; ++j) d[j] = std::tanh (drive * d[j]);
         }
-        if (s.image == monoOut) out.copyFrom (1, 0, out, 0, 0, Ls);
 
         const int fadeIn = jmin (Ls / 4, (int) (0.015 * sr)), fadeOut = jmin (Ls / 8, (int) (0.006 * sr));
         for (int ch = 0; ch < 2; ++ch)

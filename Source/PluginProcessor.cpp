@@ -7,7 +7,7 @@ namespace
     const double      barsTable[]   = { 0.25, 0.5, 1.0, 2.0 };           // durata in battute
     const char* const lengthNames[] = { "1-4bar", "1-2bar", "1bar", "2bar" };
     const char* const renderParams[] = { "amount", "length", "filterOn", "stutOn", "phoneOn",
-                                         "stereoOn", "stutRate", "stutDepth", "pingPong" };
+                                         "stutRate", "stutDepth", "pingPong" };
     constexpr float thresholdGain = 0.0056f; // ~ -45 dBFS: da qui parte la registrazione
 }
 
@@ -48,7 +48,6 @@ VocalRiserAudioProcessor::VocalRiserAudioProcessor()
     pFilterOn = apvts.getRawParameterValue ("filterOn");
     pStutOn   = apvts.getRawParameterValue ("stutOn");
     pPhoneOn  = apvts.getRawParameterValue ("phoneOn");
-    pStereoOn = apvts.getRawParameterValue ("stereoOn");
     pStutRate = apvts.getRawParameterValue ("stutRate");
     pStutDepth = apvts.getRawParameterValue ("stutDepth");
     pPingPong  = apvts.getRawParameterValue ("pingPong");
@@ -86,7 +85,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout VocalRiserAudioProcessor::cr
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "filterOn", 1 }, "Filtro",  true));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "stutOn", 1 },   "Stutter", true));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "phoneOn", 1 },  "Phone",   false));
-    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "stereoOn", 1 }, "Mono -> Stereo", true));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "stutRate", 1 }, "Timing Stutter",
                                                          StringArray { "1/4", "1/8", "1/16", "1/32" }, 2));
     p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "stutDepth", 1 }, "Quantita Stutter",
@@ -558,9 +556,7 @@ void VocalRiserAudioProcessor::renderRiser()
     st.stutterDepth = pStutDepth->load();
     st.pingPong     = st.stutter && pPingPong->load() > 0.5f;
     st.peakDb       = outputPeakDb;
-    st.image        = srcStereo                                ? RiserEngine::keepStereo
-                    : (pStereoOn->load() > 0.5f || st.pingPong) ? RiserEngine::monoToStereo
-                                                                : RiserEngine::monoOut;
+    st.stereoSource = srcStereo;                  // l'uscita e sempre stereo
 
     AudioBuffer<float> out;
     RiserEngine::Onset onset;
@@ -570,7 +566,7 @@ void VocalRiserAudioProcessor::renderRiser()
     const int Ls = out.getNumSamples();
 
     // 8) Forma d'onda per l'interfaccia
-    constexpr int bins = 300;
+    constexpr int bins = 640;
     auto newPeaks = std::make_shared<std::vector<float>> (bins, 0.0f);
     for (int b = 0; b < bins; ++b)
     {
@@ -586,6 +582,7 @@ void VocalRiserAudioProcessor::renderRiser()
     if (captureEpoch.load() != epoch)
         return;
     sourceStereo.store (srcStereo ? 1 : 0);
+    renderedBeats.store (st.beats);
     previewSr.store (rate);
     {
         const ScopedLock sl (resultLock);
