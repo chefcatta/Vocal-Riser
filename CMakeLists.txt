@@ -8,7 +8,7 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 # installare nient'altro (Visual C++ Redistributable)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-project(VocalRiser VERSION 2.0.0)
+project(VocalRiser VERSION 2.1.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -57,8 +57,8 @@ juce_add_binary_data(ChefRiserFonts
     HEADER_NAME BinaryData.h
     NAMESPACE BinaryData
     SOURCES
-        Resources/fonts/Barlow-Medium.ttf
-        Resources/fonts/Barlow-SemiBold.ttf)
+        Resources/fonts/BarlowSemiCondensed-Medium.ttf
+        Resources/fonts/BarlowSemiCondensed-SemiBold.ttf)
 set_target_properties(ChefRiserFonts PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
 
 target_sources(VocalRiser PRIVATE

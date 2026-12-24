@@ -6,7 +6,7 @@ namespace
 {
     const double      barsTable[]   = { 0.25, 0.5, 1.0, 2.0 };           // durata in battute
     const char* const lengthNames[] = { "1-4bar", "1-2bar", "1bar", "2bar" };
-    const char* const renderParams[] = { "amount", "length", "filterOn", "stutOn", "phoneOn",
+    const char* const renderParams[] = { "amount", "length", "filterOn", "stutOn",
                                          "stutRate", "stutDepth", "pingPong" };
     constexpr float thresholdGain = 0.0056f; // ~ -45 dBFS: da qui parte la registrazione
 }
@@ -47,7 +47,6 @@ VocalRiserAudioProcessor::VocalRiserAudioProcessor()
     pLength   = apvts.getRawParameterValue ("length");
     pFilterOn = apvts.getRawParameterValue ("filterOn");
     pStutOn   = apvts.getRawParameterValue ("stutOn");
-    pPhoneOn  = apvts.getRawParameterValue ("phoneOn");
     pStutRate = apvts.getRawParameterValue ("stutRate");
     pStutDepth = apvts.getRawParameterValue ("stutDepth");
     pPingPong  = apvts.getRawParameterValue ("pingPong");
@@ -83,8 +82,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout VocalRiserAudioProcessor::cr
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "length", 1 }, "Durata",
                                                          StringArray { "1/4 BAR", "1/2 BAR", "1 BAR", "2 BAR" }, 1));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "filterOn", 1 }, "Filtro",  true));
-    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "stutOn", 1 },   "Stutter", true));
-    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "phoneOn", 1 },  "Phone",   false));
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "stutOn", 1 },   "Stutter", false));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "stutRate", 1 }, "Timing Stutter",
                                                          StringArray { "1/4", "1/8", "1/16", "1/32" }, 2));
     p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "stutDepth", 1 }, "Quantita Stutter",
@@ -123,7 +121,7 @@ void VocalRiserAudioProcessor::prepareToPlay (double sampleRate, int)
                 r->audio.setSize (chans, len);
                 for (int ch = 0; ch < chans; ++ch)
                     r->audio.copyFrom (ch, 0, captures[(size_t) idx], ch, 0, len);
-                r->sr = sr; r->bpm = captureBpms[(size_t) idx];
+                r->sr = sr; r->bpm = captureBpms[(size_t) idx]; r->syllable = syllable.load();
                 restored = std::move (r);
             }
 
@@ -172,6 +170,7 @@ void VocalRiserAudioProcessor::finishCapture (int& state)
     captureLens[(size_t) writeIdx] = recLen;
     publishedIdx.store (writeIdx);
     writeIdx ^= 1;
+    syllable.store (0);
     captureCounter.fetch_add (1);
     state = stateIdle;
 }
@@ -190,7 +189,7 @@ void VocalRiserAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     if (numCh == 0 || n == 0 || captureMax == 0) return;
 
     double bpm = 120.0;
-    bool playing = false;
+    bool playing = false, hasTransport = false;
     if (auto* ph = getPlayHead())
         if (auto pos = ph->getPosition())
         {
@@ -199,6 +198,7 @@ void VocalRiserAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
                 if (ts->numerator > 0 && ts->denominator > 0)
                     hostBarBeats.store (juce::jlimit (1.0, 16.0, 4.0 * ts->numerator / ts->denominator));
             playing = pos->getIsPlaying();
+            hasTransport = true;
         }
     bpm = juce::jlimit (40.0, 300.0, bpm);
 
@@ -208,8 +208,6 @@ void VocalRiserAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     int stateSeen = state;
     if (clearRequested.exchange (false))
     {
-        // se dopo RESET hai gia premuto CATTURA, resta in ascolto
-        if (state != stateArmed) state = stateIdle;
         recLen = 0;
         silenceCount = 0;
     }
@@ -234,7 +232,7 @@ void VocalRiserAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
         }
         ringPos = (ringPos + 1) & ringMask;
 
-        if (state == stateArmed && peak > thresholdGain)
+        if (state == stateArmed && peak > thresholdGain && (playing || ! hasTransport))
         {
             recLen = 0;
             silenceCount = 0;
@@ -261,7 +259,7 @@ void VocalRiserAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
         }
     }
 
-    // Se intanto e stato premuto CATTURA o RESET, vale il pulsante (prima il clic poteva andare perso)
+    // Se intanto e stato premuto "Nuova voce", vale il pulsante
     captureState.compare_exchange_strong (stateSeen, state);
 
     // --- Anteprima in loop: solo quando il trasporto della DAW e fermo -------
@@ -298,7 +296,8 @@ void VocalRiserAudioProcessor::clearCapture()
 {
     captureEpoch.fetch_add (1);
     clearRequested.store (true);
-    captureState.store (stateIdle);
+    captureState.store (stateArmed);        // subito in ascolto della prossima frase
+    syllable.store (0);
     {
         const juce::ScopedLock sl (captureLock);
         publishedIdx.store (-1);
@@ -309,6 +308,7 @@ void VocalRiserAudioProcessor::clearCapture()
         const juce::ScopedLock sl (resultLock);
         rendered.reset();
         peaks.reset();
+        phrase.reset();
         renderInfo = {};
         renderedFile = juce::File();
     }
@@ -462,6 +462,18 @@ void VocalRiserAudioProcessor::renderPreviewToDevice (float* const* out, int num
     smooth();
 }
 
+void VocalRiserAudioProcessor::setSyllable (int index)
+{
+    index = juce::jlimit (0, 15, index);
+    if (syllable.exchange (index) != index) paramsDirty.store (true);
+}
+
+std::shared_ptr<const VocalRiserAudioProcessor::Phrase> VocalRiserAudioProcessor::getPhrase() const
+{
+    const juce::ScopedLock sl (resultLock);
+    return phrase;
+}
+
 void VocalRiserAudioProcessor::requestRenderIfNeeded()
 {
     if (! hasCapture()) return;
@@ -550,7 +562,6 @@ void VocalRiserAudioProcessor::renderRiser()
     st.bpm          = bpm;
     st.beats        = barsTable[lenIdx] * barBeats;
     st.filter       = pFilterOn->load() > 0.5f;
-    st.phone        = pPhoneOn->load()  > 0.5f;
     st.stutter      = pStutOn->load()   > 0.5f;
     st.stutterBeats = stutBeats[jlimit (0, 3, (int) pStutRate->load())];
     st.stutterDepth = pStutDepth->load();
@@ -559,7 +570,9 @@ void VocalRiserAudioProcessor::renderRiser()
     st.stereoSource = srcStereo;                  // l'uscita e sempre stereo
 
     AudioBuffer<float> out;
-    RiserEngine::Onset onset;
+    const auto onsets = RiserEngine::findOnsets (cap, capLen, rate);
+    const int  which  = jlimit (0, (int) onsets.size() - 1, syllable.load());
+    const auto onset  = onsets[(size_t) which];
     if (! RiserEngine::render (cap, capLen, rate, st, out, onset,
                                [this, epoch] { return captureEpoch.load() != epoch || renderThread->threadShouldExit(); }))
         return;
@@ -578,6 +591,27 @@ void VocalRiserAudioProcessor::renderRiser()
         (*newPeaks)[(size_t) b] = m;
     }
 
+    // la frase in piccolo, con le sillabe da scegliere
+    auto newPhrase = std::make_shared<Phrase>();
+    {
+        constexpr int pbins = 400;
+        // si mostra fino a poco dopo l'ultima sillaba
+        const int shown = jlimit (1, capLen, onsets.back().end + (int) (0.15 * rate));
+        const int first = jlimit (0, shown - 1, onsets.front().start - (int) (0.05 * rate));
+        const int span  = jmax (1, shown - first);
+        for (int b = 0; b < pbins; ++b)
+        {
+            const int s0 = first + (int) ((int64) b * span / pbins), s1 = jmin (capLen, first + (int) ((int64) (b + 1) * span / pbins));
+            newPhrase->peaks.push_back (s1 > s0 ? jmax (cap.getMagnitude (0, s0, s1 - s0), cap.getMagnitude (1, s0, s1 - s0)) : 0.0f);
+        }
+        for (size_t k = 0; k < onsets.size(); ++k)
+        {
+            const int e = k + 1 < onsets.size() ? jmin (onsets[k + 1].start, onsets[k].end + (int) (0.25 * rate)) : shown;
+            newPhrase->syllables.emplace_back ((float) (onsets[k].start - first) / (float) span, (float) (e - first) / (float) span);
+        }
+        newPhrase->selected = which;
+    }
+
     // 9) Pubblica il risultato (a meno che nel frattempo non sia stato premuto RESET)
     if (captureEpoch.load() != epoch)
         return;
@@ -588,6 +622,7 @@ void VocalRiserAudioProcessor::renderRiser()
         const ScopedLock sl (resultLock);
         rendered     = std::make_shared<const AudioBuffer<float>> (out);
         peaks        = newPeaks;
+        phrase       = newPhrase;
         renderedSr   = rate;
         renderedName = String (roundToInt (bpm)) + "bpm_" + lengthNames[lenIdx];
         renderInfo   = String (roundToInt (bpm)) + " BPM  ·  " + String (Ls / rate, 2) + " s  ·  sillaba "
@@ -684,6 +719,7 @@ void VocalRiserAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
             c.setProperty ("chans", chans, nullptr);
             c.setProperty ("len", len, nullptr);
             c.setProperty ("gain", gain, nullptr);
+            c.setProperty ("syllable", syllable.load(), nullptr);
             c.setProperty ("data16", mb.toBase64Encoding(), nullptr);
             state.appendChild (c, nullptr);
         }
@@ -726,6 +762,7 @@ void VocalRiserAudioProcessor::setStateInformation (const void* data, int sizeIn
             }
             r->sr = c["sr"];
             r->bpm = c["bpm"];
+            r->syllable = juce::jlimit (0, 15, (int) c.getProperty ("syllable", 0));
 
             const juce::ScopedLock sl (captureLock);
             restored = std::move (r);
@@ -766,6 +803,8 @@ void VocalRiserAudioProcessor::applyRestoredCapture()
     captureChans[(size_t) slot] = src.getNumChannels();
     captureBpms[(size_t) slot]  = restored->bpm > 0.0 ? restored->bpm : 120.0;
     publishedIdx.store (slot);
+    syllable.store (restored->syllable);
+    captureState.store (stateIdle);                     // la voce c'e gia: niente ascolto
     captureCounter.fetch_add (1);
     restored.reset();
 }

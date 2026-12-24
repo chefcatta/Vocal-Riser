@@ -3,10 +3,23 @@
 #include "PluginProcessor.h"
 
 //==============================================================================
+// Tema chiaro o scuro: la scelta vale per tutte le istanze e resta salvata
+struct Theme
+{
+    bool dark = false;
+    juce::Colour panelTop, panelBottom, ink, ink2, line, window, windowEdge, wave, capTop, capBottom, capEdge, glass, accent;
+    static Theme make (bool dark);
+    static bool  loadDark();
+    static void  saveDark (bool);
+};
+
+//==============================================================================
 class RiserLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
-    RiserLookAndFeel();
+    Theme theme { Theme::make (false) };
+    void setTheme (bool dark)   { theme = Theme::make (dark); knobCache = {}; }
+
     void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos,
                            float startAngle, float endAngle, juce::Slider&) override;
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool, bool) override;
@@ -15,6 +28,10 @@ public:
                            juce::Slider::SliderStyle, juce::Slider&) override;
     juce::Rectangle<int> getTooltipBounds (const juce::String&, juce::Point<int>, juce::Rectangle<int>) override;
     void drawTooltip (juce::Graphics&, const juce::String&, int w, int h) override;
+
+private:
+    juce::Image knobCache;           // corpo in metallo tornito (fermo: ruota solo l'indice)
+    float knobCacheR = 0.0f, knobCacheScale = 0.0f;
 };
 
 //==============================================================================
@@ -29,29 +46,49 @@ public:
 };
 
 //==============================================================================
-// Display: forma d'onda del riser sulla griglia dei quarti. Da qui si trascina nella sessione
+// Finestra del riser: strati traslucidi. Da qui si trascina nella sessione
 class RiserWaveView : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    explicit RiserWaveView (VocalRiserAudioProcessor& p) : proc (p) {}
+    RiserWaveView (VocalRiserAudioProcessor& p, RiserLookAndFeel& l) : proc (p), lnf (l) {}
 
     void paint (juce::Graphics&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override { dragStarted = false; }
     void mouseMove (const juce::MouseEvent&) override;
-    void setListening (float level)  { if (std::abs (level - listening) > 0.01f) { listening = level; repaint(); } }
+    void themeChanged()                             { layerGen = -1; repaint(); }
 
 private:
     void rebuildLayers (float scale);
-    juce::Rectangle<float> plot() const { return getLocalBounds().toFloat().reduced (16.0f, 14.0f); }
+    juce::Rectangle<float> plot() const { return getLocalBounds().toFloat().reduced (14.0f, 12.0f); }
 
     VocalRiserAudioProcessor& proc;
-    bool  dragStarted = false;
-    float listening = 0.0f;                 // 0 = fermo, > 0 = in ascolto
-
-    juce::Image idleImg, dimImg, litImg;    // forma d'onda gia disegnata (si rifa solo quando cambia il riser)
+    RiserLookAndFeel& lnf;
+    bool dragStarted = false;
+    juce::Image idleImg, litImg;            // forma d'onda gia disegnata (si rifa solo quando cambia il riser)
     int   layerGen = -1;
     float layerScale = 0.0f;
+};
+
+//==============================================================================
+// La frase catturata in piccolo: un clic (o le frecce) sceglie la sillaba da cui nasce il riser
+class PhraseStrip : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    PhraseStrip (VocalRiserAudioProcessor& p, RiserLookAndFeel& l) : proc (p), lnf (l) {}
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override { hover = -1; repaint(); }
+
+private:
+    juce::Rectangle<float> lane() const { return getLocalBounds().toFloat().reduced (30.0f, 0.0f); }
+    int syllableAt (float x) const;
+
+    VocalRiserAudioProcessor& proc;
+    RiserLookAndFeel& lnf;
+    int hover = -1;                         // -2 e -3: le frecce
 };
 
 //==============================================================================
@@ -59,7 +96,7 @@ private:
 class SegmentSelector : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    SegmentSelector (juce::RangedAudioParameter& param, juce::StringArray values);
+    SegmentSelector (juce::RangedAudioParameter& param, juce::StringArray values, RiserLookAndFeel&);
 
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -69,6 +106,7 @@ public:
 private:
     int indexAt (int x) const { return juce::jlimit (0, values.size() - 1, x * values.size() / juce::jmax (1, getWidth())); }
 
+    RiserLookAndFeel& lnf;
     juce::StringArray values;
     int index = 0, hover = -1;
     juce::ParameterAttachment attachment;
@@ -79,7 +117,7 @@ private:
 class StutterPopup : public juce::Component
 {
 public:
-    explicit StutterPopup (VocalRiserAudioProcessor&);
+    StutterPopup (VocalRiserAudioProcessor&, RiserLookAndFeel&);
     void paint (juce::Graphics&) override;
     void resized() override;
     void setArrowX (float x) { arrowX = x; repaint(); }
@@ -87,9 +125,10 @@ public:
     static constexpr int width = 224, height = 158, margin = 10, arrowH = 7;
 
 private:
+    RiserLookAndFeel& lnf;
     SegmentSelector timing;
     juce::Slider depth;
-    juce::TextButton pingPong { "Ping pong" };
+    juce::TextButton pingPong { "PING PONG" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> depthAtt;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> ppAtt;
     float arrowX = width * 0.5f;
@@ -109,30 +148,33 @@ public:
 
     void showStutterMenu (bool show);
     bool isStutterMenuVisible() const { return stutPopup.isVisible(); }
+    void setDark (bool dark);
 
 private:
     void timerCallback() override;
+    void paintStatic (juce::Graphics&, float scale);
 
     using SliderAtt = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAtt = juce::AudioProcessorValueTreeState::ButtonAttachment;
 
     VocalRiserAudioProcessor& proc;
     RiserLookAndFeel lnf;
+    juce::Image bgCache;
+    float bgScale = 0.0f;
 
     RiserWaveView wave;
-    juce::TextButton captureBtn { "Cattura" }, loopBtn { "Loop" }, saveBtn { "Salva" }, resetBtn { "Reset" };
-
-    RoundKnob amountKnob;
+    PhraseStrip   strip;
+    RoundKnob     amountKnob;
     SegmentSelector lengthSel;
-    juce::TextButton stutMenuBtn;                       // mostra il timing e apre le opzioni dello stutter
-    std::array<juce::TextButton, 3> fxBtns;
+    juce::TextButton newBtn { "NUOVA VOCE" }, themeBtn, loopBtn { "LOOP" };
+    juce::TextButton filterBtn { "FILTRO" }, stutBtn { "STUTTER" }, stutMenuBtn;
     StutterPopup stutPopup;
     juce::TooltipWindow tooltips { this, 700 };          // per ultimo: sta sopra a tutto
 
     std::unique_ptr<SliderAtt> amountAtt;
     std::vector<std::unique_ptr<ButtonAtt>> buttonAtts;
 
-    int  lastGeneration = -1;
+    int  lastGeneration = -1, lastState = -1;
     bool lastPreviewPlaying = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VocalRiserAudioProcessorEditor)

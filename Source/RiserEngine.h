@@ -10,7 +10,7 @@
 // usare un riverbero a convoluzione lunghissimo e pulito invece di uno a linee di ritardo,
 // che sulle voci suonava metallico.
 //
-//   attacco della voce -> riverbero su misura -> rovesciato -> crescendo -> filtro / phone / stutter
+//   attacco della voce -> riverbero su misura -> rovesciato -> crescendo -> filtro / stutter
 //
 // Il riser finisce esattamente dove parte la voce.
 namespace RiserEngine
@@ -23,7 +23,7 @@ namespace RiserEngine
         double bpm = 120.0;
         double beats = 2.0;          // durata in quarti
         bool   stereoSource = false; // voce gia stereo: si conserva la sua immagine
-        bool   filter = true, phone = false, stutter = true, pingPong = false;
+        bool   filter = true, stutter = true, pingPong = false;
         double stutterBeats = 0.25;  // durata di un passo in quarti
         float  stutterDepth = 0.5f;
         float  peakDb = -9.0f;
@@ -35,7 +35,8 @@ namespace RiserEngine
     // includere la consonante attaccata. Respiri, clic e fruscii prima della voce vengono saltati.
     struct Onset { int start = 0, vowel = 0, end = 0; bool voiced = false; };
 
-    inline Onset findOnset (const Buffer& in, int len, double sr)
+    // Le sillabe della frase, in ordine: la prima e quella usata se non se ne sceglie un'altra.
+    inline std::vector<Onset> findOnsets (const Buffer& in, int len, double sr, int maxCount = 16)
     {
         Onset o;
         const int hop = juce::jmax (1, (int) (0.005 * sr));
@@ -43,7 +44,7 @@ namespace RiserEngine
         const int n   = juce::jmin (len, (int) (3.0 * sr));
         const int frames = (n - win) / hop;
         o.end = juce::jmin (len, (int) (0.2 * sr));
-        if (frames < 8) return o;
+        if (frames < 8) return { o };
 
         // segnale mono, e versione a ~12 kHz sotto 1 kHz per misurare l'intonazione
         std::vector<float> x ((size_t) n);
@@ -89,49 +90,79 @@ namespace RiserEngine
         const float noise = sorted[sorted.size() / 20], top = sorted[sorted.size() - 1 - sorted.size() / 50];
         const float voiceMin = juce::jmax (top - 24.0f, juce::jmin (noise + 10.0f, top - 6.0f), -62.0f);
 
-        int nucleus = -1;
-        for (int f = 0, run = 0; f < frames; ++f)
-        {
-            run = (voc[(size_t) f] > 0.6f && db[(size_t) f] > voiceMin) ? run + 1 : 0;
-            if (run == 8) { nucleus = f - 7; break; }          // almeno 40 ms di vocale
-        }
+        const auto D = [&] (int k) { return db[(size_t) juce::jlimit (0, frames - 1, k)]; };
+        const auto V = [&] (int k) { return voc[(size_t) juce::jlimit (0, frames - 1, k)]; };
 
-        if (nucleus < 0)
+        std::vector<Onset> all;
+        int from = 0;                                              // dove finisce la sillaba precedente
+        while ((int) all.size() < maxCount)
         {
-            // sussurrato: si parte dal primo punto forte
-            int f = 0;
-            while (f < frames - 1 && db[(size_t) f] < top - 12.0f) ++f;
-            o.start = o.vowel = f * hop;
-            o.end = juce::jmin (len, o.start + (int) (0.2 * sr));
-            return o;
-        }
+            const int need = all.empty() ? 8 : 6;                  // almeno 40 ms di vocale (30 dopo la prima)
+            int nucleus = -1;
+            for (int f = from, run = 0; f < frames; ++f)
+            {
+                run = (V (f) > 0.6f && D (f) > (all.empty() ? voiceMin : juce::jmax (voiceMin, top - 19.0f))) ? run + 1 : 0;
+                if (run == need) { nucleus = f - need + 1; break; }
+            }
+            if (nucleus < 0) break;
 
-        // indietro: consonante attaccata (max 160 ms)
-        const float consMin = juce::jmax (noise + 8.0f, db[(size_t) juce::jmin (frames - 1, nucleus + 4)] - 30.0f);
-        int start = nucleus;
-        for (int f = nucleus - 1, gap = 0; f >= 0 && nucleus - f <= 32; --f)
-        {
-            if (db[(size_t) f] > consMin) { start = f; gap = 0; }
-            else if (++gap > 3) break;
-        }
+            // indietro: consonante attaccata (max 160 ms, mai dentro la sillaba di prima)
+            const float consMin = juce::jmax (noise + 8.0f, D (nucleus + 4) - 30.0f);
+            int start = nucleus;
+            for (int f = nucleus - 1, gap = 0; f >= from && nucleus - f <= 32; --f)
+            {
+                if (D (f) > consMin) { start = f; gap = 0; }
+                else if (++gap > 3) break;
+            }
 
-        // avanti: la vocale, finche resta forte e intonata (90 - 200 ms)
-        const int minV = 18, maxV = 40;
-        int end = nucleus + minV;
-        float mx = -200.0f;
-        for (int f = nucleus; f < juce::jmin (frames, nucleus + maxV); ++f)
-        {
-            mx = juce::jmax (mx, db[(size_t) f]);
-            if (f - nucleus >= minV && (voc[(size_t) f] < 0.5f || db[(size_t) f] < mx - 9.0f)) break;
-            end = juce::jmax (end, f);
+            // avanti: la vocale, finche resta forte e intonata (90 - 200 ms)
+            const int minV = 18, maxV = 40;
+            int end = nucleus + minV;
+            float mx = -200.0f;
+            for (int f = nucleus; f < juce::jmin (frames, nucleus + maxV); ++f)
+            {
+                mx = juce::jmax (mx, D (f));
+                if (f - nucleus >= minV && (V (f) < 0.5f || D (f) < mx - 9.0f)) break;
+                end = juce::jmax (end, f);
+            }
+
+            Onset s;
+            s.voiced = true;
+            s.start  = juce::jmax (0, start * hop + win / 2 - (int) (0.010 * sr));
+            s.vowel  = juce::jmax (s.start, nucleus * hop);
+            s.end    = juce::jmin (len, end * hop + win / 2);
+            if (s.end - s.start < (int) (0.06 * sr)) s.end = juce::jmin (len, s.start + (int) (0.06 * sr));
+            // quelle tagliate dalla fine della cattura non servono
+            if (all.empty() || s.start + (int) (0.13 * sr) < n) all.push_back (s);
+
+            // la sillaba finisce davvero dove la voce si interrompe, o in un avvallamento seguito da una risalita
+            int f = nucleus + 10, next = frames;
+            mx = -200.0f;
+            for (int k = nucleus; k < f; ++k) mx = juce::jmax (mx, D (k));
+            for (; f < frames; ++f)
+            {
+                mx = juce::jmax (mx, D (f));
+                if (V (f) < 0.5f && V (f + 1) < 0.5f) { next = f; break; }
+                if (D (f) < mx - 4.0f && D (f) <= D (f - 1) && D (f) <= D (f + 1))
+                {
+                    float up = D (f);
+                    for (int k = 1; k <= 18; ++k) up = juce::jmax (up, D (f + k));
+                    if (up > D (f) + 3.0f) { next = f; break; }
+                }
+            }
+            from = next;
+            if (from >= frames - need) break;
         }
-        o.voiced = true;
-        o.start  = juce::jmax (0, start * hop + win / 2 - (int) (0.010 * sr));
-        o.vowel  = juce::jmax (o.start, nucleus * hop);
-        o.end    = juce::jmin (len, end * hop + win / 2);
-        if (o.end - o.start < (int) (0.06 * sr)) o.end = juce::jmin (len, o.start + (int) (0.06 * sr));
-        return o;
+        if (! all.empty()) return all;
+
+        // sussurrato: si parte dal primo punto forte
+        int f = 0;
+        while (f < frames - 1 && db[(size_t) f] < top - 12.0f) ++f;
+        o.start = o.vowel = f * hop;
+        o.end = juce::jmin (len, o.start + (int) (0.2 * sr));
+        return { o };
     }
+    inline Onset findOnset (const Buffer& in, int len, double sr) { return findOnsets (in, len, sr, 1).front(); }
 
     //==========================================================================
     // Filtro a stato variabile (Cytomic/Simper): stabile anche quando il taglio si muove veloce
@@ -176,10 +207,10 @@ namespace RiserEngine
         juce::Random rng (seed);
         const double dropDb = 24.0 + 5.0 * amount;         // calo lungo tutto il riser
         const double decay  = std::pow (10.0, -dropDb / 20.0 / juce::jmax (0.05, seconds) / sr);
-        const double attack = juce::jmin (0.045, 0.06 * seconds) * sr;
+        const double attack = juce::jmin (0.080, 0.08 * seconds) * sr;
         double env = 1.0;
         Svf l1, l2; Svf hp; hp.set (110.0, 0.707, sr);
-        const double fTop = 13000.0, fEnd = 2200.0 + 1200.0 * amount;
+        const double fTop = 13000.0, fEnd = 3000.0 + 1500.0 * amount;
         for (int i = 0; i < len; ++i)
         {
             if ((i & 31) == 0)
@@ -247,7 +278,7 @@ namespace RiserEngine
             for (int k = k0; k < k1 && k <= size / 2; ++k) s += (double) X[(size_t) k * 2] * X[(size_t) k * 2] + (double) X[(size_t) k * 2 + 1] * X[(size_t) k * 2 + 1];
             // livello desiderato per banda: piatto fino a 400 Hz, poi -2 / -3 dB per ottava
             const double oct = std::log2 (juce::jmax (1.0, fc / 400.0));
-            const double target = (fc < 160.0 ? -5.0 : 0.0) - (3.6 - 1.4 * air) * oct;
+            const double target = (fc < 160.0 ? -5.0 : 0.0) - (3.0 - 1.3 * air) * juce::jmin (oct, 3.4) ;   // sopra i 4 kHz non scende piu: aria
             e[b] = target - 10.0 * std::log10 (s);
             const double w = fc > 180.0 && fc < 3000.0 ? 1.0 : 0.0;
             mean += w * e[b]; wsum += w;
@@ -328,7 +359,7 @@ namespace RiserEngine
 
     // Calcola il riser. in: frase catturata (2 canali). Ritorna false se interrotto.
     template <typename ShouldStop>
-    bool render (const Buffer& in, int inLen, double sr, const Settings& s, Buffer& out, Onset& onset, ShouldStop&& stop)
+    bool render (const Buffer& in, int inLen, double sr, const Settings& s, Buffer& out, const Onset& onset, ShouldStop&& stop)
     {
         using namespace juce;
         const double spb = 60.0 / s.bpm * sr;
@@ -336,7 +367,6 @@ namespace RiserEngine
         const double seconds = Ls / sr;
         const float  amount = jlimit (0.0f, 1.0f, s.amount);
 
-        onset = findOnset (in, inLen, sr);
         // per i riser brevissimi basta un pezzetto di voce
         const int seg = jmax (32, jmin (onset.end - onset.start, Ls, inLen - onset.start));
         const int cons = jlimit (0, seg, onset.vowel - onset.start);
@@ -376,7 +406,7 @@ namespace RiserEngine
                 if (at + seg < total) dry.addFrom (ch, at, syl, ch, 0, seg, std::pow (eco, (float) e));
             }
             // un velo di ottava sopra che cresce con l'intensita (letta al doppio della velocita)
-            const float oct = 0.05f + 0.20f * amount;
+            const float oct = 0.12f + 0.26f * amount;
             auto* d = dry.getWritePointer (ch);
             const auto* q = syl.getReadPointer (ch);
             for (int rep = 0; rep < 2; ++rep)
@@ -419,14 +449,9 @@ namespace RiserEngine
         }
         normalise (out, 0.5f);
 
-        // --- filtro, phone, larghezza, stutter, crescendo
-        Svf lpA[2], lpB[2], hpA[2], phH[2], phH2[2], phL[2], phL2[2], side, pluck[2];
+        // --- filtro, larghezza, stutter, crescendo
+        Svf lpA[2], lpB[2], hpA[2], side, pluck[2];
         side.set (180.0, 0.707, sr);
-        for (int ch = 0; ch < 2; ++ch)
-        {
-            phH[ch].set (420.0, 0.8, sr);  phH2[ch].set (380.0, 0.707, sr);
-            phL[ch].set (3100.0, 1.1, sr); phL2[ch].set (3400.0, 0.707, sr);
-        }
         const StutterClock clock (Ls, spb, s.stutterBeats);
         const float depth  = jlimit (0.0f, 1.0f, s.stutterDepth);
         const float floorG = Decibels::decibelsToGain (-5.0f) * (1.0f - depth);    // 0 % = -5 dB, 100 % = silenzio
@@ -455,17 +480,11 @@ namespace RiserEngine
                 l = hpA[0].hp (lpB[0].lp (lpA[0].lp (l)));
                 r = hpA[1].hp (lpB[1].lp (lpA[1].lp (r)));
             }
-            if (s.phone)
-            {
-                l = phL2[0].lp (phL[0].lp (std::tanh (3.0f * phH2[0].hp (phH[0].hp (l)))));
-                r = phL2[1].lp (phL[1].lp (std::tanh (3.0f * phH2[1].hp (phH[1].hp (r)))));
-            }
-
             // immagine: bassi al centro, e il riser si allarga avvicinandosi alla voce
             {
                 const float m = 0.5f * (l + r);
                 float sd = side.hp (0.5f * (l - r));
-                if (! s.stereoSource) sd *= 0.35f + 0.65f * p;
+                if (! s.stereoSource) sd *= 0.55f + 0.65f * p;
                 l = m + sd; r = m - sd;
             }
 
@@ -500,7 +519,7 @@ namespace RiserEngine
 
         // --- rifinitura: un po' di colla sui picchi, cosi a -9 dB il riser e piu pieno
         normalise (out, 1.0f);
-        const float drive = 2.0f;
+        const float drive = 1.6f;
         for (int ch = 0; ch < 2; ++ch)
         {
             auto* d = out.getWritePointer (ch);

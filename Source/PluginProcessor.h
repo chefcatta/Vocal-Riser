@@ -54,10 +54,15 @@ public:
     juce::AudioProcessorValueTreeState apvts;
 
     //== Cattura (chiamate dal message thread) ==================================
-    void armCapture()               { captureState.store (stateArmed); }
-    void cancelCapture()            { captureState.store (stateIdle); clearRequested.store (true); }  // secondo clic su CATTURA
-    // RESET: cancella l'audio catturato (per catturare una nuova sezione), i controlli restano come sono
+    // Finche non c'e una voce il plugin e sempre in ascolto: alla prima frase che passa durante
+    // il play la cattura da solo. "Nuova voce" cancella quella che c'e e torna in ascolto.
     void clearCapture();
+
+    // Sillaba da cui nasce il riser (0 = la prima)
+    void setSyllable (int index);
+    int  getSyllable() const        { return syllable.load(); }
+    struct Phrase { std::vector<float> peaks; std::vector<std::pair<float, float>> syllables; int selected = 0; };
+    std::shared_ptr<const Phrase> getPhrase() const;
     int  getCaptureState() const    { return captureState.load(); }
     bool hasCapture() const         { return publishedIdx.load() >= 0; }
     int  getSourceStereo() const    { return sourceStereo.load(); } // -1 = nessuna cattura, 0 = mono, 1 = stereo
@@ -103,7 +108,7 @@ private:
     void finishCapture (int& state);
     void applyRestoredCapture();
 
-    struct RestoredCapture { juce::AudioBuffer<float> audio; double sr = 0.0, bpm = 120.0; };
+    struct RestoredCapture { juce::AudioBuffer<float> audio; double sr = 0.0, bpm = 120.0; int syllable = 0; };
     std::unique_ptr<RestoredCapture> restored;      // cattura letta dalla sessione, in attesa di prepareToPlay
 
     std::atomic<bool>     previewPlaying { false };
@@ -135,7 +140,6 @@ private:
 
     std::atomic<float>* pAmount = nullptr;  std::atomic<float>* pLength = nullptr;
     std::atomic<float>* pFilterOn = nullptr; std::atomic<float>* pStutOn = nullptr;
-    std::atomic<float>* pPhoneOn = nullptr;
     std::atomic<float>* pStutRate = nullptr; std::atomic<float>* pStutDepth = nullptr;
     std::atomic<float>* pPingPong = nullptr;
 
@@ -150,7 +154,8 @@ private:
     std::array<double, 2> captureBpms  { 120.0, 120.0 };
     int writeIdx = 0, recLen = 0, silenceCount = 0, captureMax = 0;
     std::atomic<int> publishedIdx { -1 };
-    std::atomic<int> captureState { stateIdle };
+    std::atomic<int> captureState { stateArmed };
+    std::atomic<int> syllable { 0 };
     std::atomic<int> captureCounter { 0 };
     bool wasPlaying = false;
 
@@ -163,6 +168,7 @@ private:
     juce::CriticalSection resultLock;      // protegge i risultati del render
     std::shared_ptr<const juce::AudioBuffer<float>> rendered;
     std::shared_ptr<const std::vector<float>> peaks;
+    std::shared_ptr<const Phrase> phrase;
     double renderedSr = 44100.0;
     juce::String renderInfo, renderedName;
     juce::File renderedFile;
